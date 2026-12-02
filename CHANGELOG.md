@@ -25,6 +25,12 @@
 - The helper finds its engine addresses by signature scan at load (helper v5+): the 2026-11-21 game update
   had silently turned native features off (hardcoded addresses, build gate). `native/sigmap.py` derives
   the table from the last known exe.
+- Injection hardened against the next game update (helper v10): address resolution is split so the Lua
+  injection bridge installs on its own critical symbols alone, and a mesh symbol that moves after an update
+  disables only the call that needs it instead of all native features. The sandbox gate and ffi.load call
+  site also have a signature-free fallback anchored on the stable `"sandbox: ffi.load denied"` string, so a
+  recompiled neighbour no longer breaks the injection. No change on the current build (all signatures still
+  resolve); verified offline (`test_sigs.exe`: 17 sigs 0 mismatches, fallback recovers the same gate/site).
 - In-place mesh updates (`native.inPlace`, on): with the native helper installed
   (`native/`, `Bin64\mswsock.dll`), a tile or sector rebuild whose buffer sizes and materials did not
   change is written into its existing vertex buffer (`dnNative.writeVerts`) instead of a new

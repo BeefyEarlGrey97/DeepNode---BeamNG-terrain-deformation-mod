@@ -26,6 +26,18 @@ int main(int argc, char **argv)
         if (got[i] != want[i]) printf("sig %d: got %llx want %llx\n", i, (unsigned long long)got[i], (unsigned long long)want[i]), bad++;
     printf("scan found %d, mismatches %d\n", n, bad);
     assert(n == (int)(sizeof want / sizeof *want) && !bad);
+
+    // The gate/ffiLoadSite string-anchor fallback must recover the same two addresses the
+    // signatures did, so the bridge survives a build that moves their bytes (want[0], want[1]).
+    int (*gatefix)(BYTE *, uintptr_t *) = (int (*)(BYTE *, uintptr_t *))GetProcAddress(m, "dn_gatefix");
+    assert(gatefix);
+    uintptr_t gf[2] = {0};
+    int ok = gatefix(base, gf);
+    printf("gatefix: %d  gate %llx (want %llx)  site %llx (want %llx)\n", ok,
+           (unsigned long long)gf[0], (unsigned long long)want[0],
+           (unsigned long long)gf[1], (unsigned long long)want[1]);
+    fflush(stdout);
+    assert(ok && gf[0] == want[0] && gf[1] == want[1]);
     puts("OK");
     return 0;
 }

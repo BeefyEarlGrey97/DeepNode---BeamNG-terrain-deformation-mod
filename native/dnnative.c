@@ -130,7 +130,67 @@ static BYTE *findSig(BYTE *t, size_t len, const char *sig)
     return hit;
 }
 
-// 1 = every signature found once; logs the first missing one
+// Search the whole mapped image (every section) for a null-terminated ascii string: its VA, or NULL.
+static BYTE *findString(BYTE *base, const char *s)
+{
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+    IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
+    size_t need = strlen(s) + 1;
+    for (int i = 0; i < nt->FileHeader.NumberOfSections; i++) {
+        BYTE *a = base + sec[i].VirtualAddress;
+        size_t n = sec[i].Misc.VirtualSize;
+        if (n < need) continue;
+        BYTE *p = a, *last = a + n - need;
+        while ((p = memchr(p, s[0], (size_t)(last - p + 1))) != NULL) {
+            if (!memcmp(p, s, need)) return p;
+            p++;
+        }
+    }
+    return NULL;
+}
+
+// Gate and ffi.load call site without their byte signatures: the LuaJIT string
+// "sandbox: ffi.load denied" is loaded (lea) inside ffi.load, shortly after its `call <gate>`.
+// For each real lea of that string, take the nearest preceding `call <gate>` whose result is
+// checked with `test eax,eax; je near` (85 c0 0f 84) -- ffi.load's gate check; loadlib loads the
+// same string but checks with a short je (85 c0 74). The gate target is validated as
+// `mov eax,[rip+x]; ret` + int3 padding. Fills both addresses and returns 1, else 0. Used only when
+// the byte signature moved, so a recompiled neighbour no longer takes the whole injection bridge down.
+static int gateViaString(BYTE *base, BYTE *t, size_t tlen, uintptr_t *gate, uintptr_t *site)
+{
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+    uintptr_t imgEnd = (uintptr_t)base + nt->OptionalHeader.SizeOfImage;
+    BYTE *str = findString(base, "sandbox: ffi.load denied");
+    if (!str || tlen < 9) return 0;
+    for (size_t s = 0; s + 7 <= tlen; s++) {
+        // lea r64,[rip+disp32] to the string: REX.W(48/4c) 8d modrm(mod=00,rm=101) disp32
+        if ((t[s] != 0x48 && t[s] != 0x4c) || t[s + 1] != 0x8d || (t[s + 2] & 0xc7) != 0x05) continue;
+        if ((uintptr_t)(t + s + 7) + *(int32_t *)(t + s + 3) != (uintptr_t)str) continue;
+        size_t lo = s > 0x300 ? s - 0x300 : 0;
+        for (size_t j = s; j-- > lo;) {
+            if (t[j] != 0xe8 || t[j + 5] != 0x85 || t[j + 6] != 0xc0 || t[j + 7] != 0x0f || t[j + 8] != 0x84)
+                continue; // call <x>; test eax,eax; je near -- the ffi.load gate-result check
+            uintptr_t tgt = (uintptr_t)(t + j + 5) + *(int32_t *)(t + j + 1);
+            if (tgt < (uintptr_t)base || tgt + 9 > imgEnd) continue;
+            BYTE *g = (BYTE *)tgt;
+            if (g[0] == 0x8b && g[1] == 0x05 && g[6] == 0xc3 && g[7] == 0xcc && g[8] == 0xcc) {
+                *gate = tgt, *site = (uintptr_t)(t + j);
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+// The signatures the Lua-injection bridge itself needs; a miss in any of these turns the bridge off.
+// Every other symbol is a mesh feature, resolved too but guarded per call, so one that moves after a
+// game update disables only its own feature, not the injection or the raw-stack helpers.
+static const int g_bridgeSet[] = {S_GATE, S_FFISITE, S_GELUA, S_PUSHCCLOSURE, S_SETFIELD,
+                                  S_CREATETABLE, S_PUSHSTRING, S_PUSHBOOLEAN};
+
+// Resolve every signature into g_addr (0 = not found). Returns 1 when the bridge can install (its
+// critical set is complete); logs which symbols are missing. Gate / ffi.load site fall back to the
+// string anchor above when their signature moved.
 static int resolveSigs(BYTE *base)
 {
     IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
@@ -143,15 +203,35 @@ static int resolveSigs(BYTE *base)
     for (int i = 0; i < S_COUNT; i++) {
         const Sig *s = &g_sigs[i];
         BYTE *hit = findSig(t, len, s->sig);
-        if (!hit) {
-            char msg[128];
-            _snprintf_s(msg, sizeof msg, _TRUNCATE, "sigs: %s not found once (native features off)", s->name);
-            dnlog(msg);
-            return 0;
-        }
-        g_addr[i] = s->refAt < 0 ? (uintptr_t)hit : (uintptr_t)(hit + s->insnEnd + *(int32_t *)(hit + s->dispAt));
+        g_addr[i] = !hit ? 0
+                    : s->refAt < 0 ? (uintptr_t)hit
+                                   : (uintptr_t)(hit + s->insnEnd + *(int32_t *)(hit + s->dispAt));
     }
-    return 1;
+    if (!g_addr[S_GATE] || !g_addr[S_FFISITE]) {
+        uintptr_t gate = 0, site = 0;
+        if (gateViaString(base, t, len, &gate, &site)) {
+            g_addr[S_GATE] = gate, g_addr[S_FFISITE] = site;
+            dnlog("sigs: gate/ffiLoadSite recovered via the ffi.load string anchor");
+        }
+    }
+    int bridge = 1;
+    char miss[256] = "";
+    for (int i = 0; i < S_COUNT; i++) {
+        if (g_addr[i]) continue;
+        int crit = 0;
+        for (unsigned k = 0; k < sizeof g_bridgeSet / sizeof *g_bridgeSet; k++)
+            if (g_bridgeSet[k] == i) crit = 1;
+        if (crit) bridge = 0;
+        size_t n = strlen(miss);
+        _snprintf_s(miss + n, sizeof miss - n, _TRUNCATE, "%s%s%s", n ? " " : "", g_sigs[i].name, crit ? "!" : "");
+    }
+    if (miss[0]) {
+        char m[320];
+        _snprintf_s(m, sizeof m, _TRUNCATE, "sigs: %s (%s)",
+                    bridge ? "bridge ok, mesh features off" : "bridge MISSING (native off)", miss);
+        dnlog(m);
+    }
+    return bridge;
 }
 
 static struct {
@@ -196,8 +276,25 @@ static int rd32(uintptr_t a, unsigned *out) { return readable((void *)a, 4) ? (*
 // while it was unwound (2026-11-14, exe 0x140143396 in the engine's exception path).
 static int fail(lua_State *L, const char *msg) { lua.pushboolean(L, 0); lua.pushstring(L, msg); return 2; }
 
+// A mesh feature needs engine symbols beyond the bridge's own; if any moved after an update it is 0.
+// NEED bails out cleanly (false, message) so the Lua side falls back to its own path, instead of
+// calling through a NULL function pointer. The raw-stack helpers (scan/slumpScan/tileCells/packGroup)
+// need none of these and keep working whenever the bridge is up.
+static int haveAddrs(const int *idx, int n)
+{
+    for (int i = 0; i < n; i++)
+        if (!g_addr[idx[i]]) return 0;
+    return 1;
+}
+#define NEED(L, ...)                                                                                 \
+    do {                                                                                             \
+        static const int _need[] = {__VA_ARGS__};                                                    \
+        if (!haveAddrs(_need, (int)(sizeof _need / sizeof *_need)))                                   \
+            return fail(L, "dnNative: this game build lacks the engine addresses for this call");     \
+    } while (0)
+
 static int l_buildOk(lua_State *L) { lua.pushboolean(L, g_buildOk); return 1; }
-static int l_version(lua_State *L) { lua.pushstring(L, "dnnative 9"); return 1; }
+static int l_version(lua_State *L) { lua.pushstring(L, "dnnative 10"); return 1; }
 
 // C++ object behind a Lua userdata: the payload itself, or a pointer in it (one or two hops)
 static uintptr_t findObject(uintptr_t pay, uintptr_t vt, const char **how)
@@ -424,6 +521,7 @@ static const char *lockedWrite(uintptr_t obj, int i, unsigned expectCount, const
 // Packs the submeshes (corner expansion, padding, tangents) straight into the locked buffer.
 static int l_writeGroup(lua_State *L)
 {
+    NEED(L, S_TOUSERDATA, S_VT_PMESH, S_VT_VB, S_LOCK, S_UNLOCK, S_GFXCTX);
     const char *how;
     uintptr_t obj = meshArg(L, NULL, NULL, &how);
     if (!obj) return fail(L, how);
@@ -442,6 +540,7 @@ static int l_writeGroup(lua_State *L)
 // bytes = count x 44 (pos, normal, tangent, uv as floats), one vertex per face corner in face order.
 static int l_writeVerts(lua_State *L)
 {
+    NEED(L, S_TOUSERDATA, S_TOLSTRING, S_VT_PMESH, S_VT_VB, S_LOCK, S_UNLOCK, S_GFXCTX);
     const char *how;
     uintptr_t obj = meshArg(L, NULL, NULL, &how);
     if (!obj) return fail(L, how);
@@ -459,6 +558,7 @@ static int l_writeVerts(lua_State *L)
 // dnNative.probe(proceduralMesh) -> table of strings. READ-ONLY (stage 0 checks of NATIVE_DLL.md).
 static int l_probe(lua_State *L)
 {
+    NEED(L, S_TOUSERDATA, S_PUSHFSTRING, S_VT_PMESH, S_VT_VB);
     uintptr_t pay = 0, held = 0;
     const char *how;
     uintptr_t obj = meshArg(L, &pay, &held, &how);
@@ -898,8 +998,8 @@ static void checkBuild(void)
     char exe[MAX_PATH], msg[512];
     GetModuleFileNameA(NULL, exe, MAX_PATH);
     _snprintf_s(msg, sizeof msg, _TRUNCATE,
-                "dnnative 9 loaded in %s pid=%lu base=%p ts=0x%08lx size=0x%lx sigs=%s (%lu ms)", exe,
-                GetCurrentProcessId(), (void *)base, ts, sz, g_buildOk ? "all found" : "MISSING (native features off)",
+                "dnnative 10 loaded in %s pid=%lu base=%p ts=0x%08lx size=0x%lx bridge=%s (%lu ms)", exe,
+                GetCurrentProcessId(), (void *)base, ts, sz, g_buildOk ? "ok" : "off",
                 GetTickCount() - t0);
     dnlog(msg);
     g_base = base;
@@ -920,6 +1020,21 @@ __declspec(dllexport) int dn_scan(BYTE *base, uintptr_t *out)
     int ok = resolveSigs(base);
     for (int i = 0; i < S_COUNT; i++) out[i] = g_addr[i] ? g_addr[i] - (uintptr_t)base : 0;
     return ok ? S_COUNT : 0;
+}
+
+// Offline self-check (test_sigs.c): recover gate + ffi.load site via the string anchor alone,
+// so the fallback can be compared with the signature answer on a real exe. out = {gate, site} RVAs.
+__declspec(dllexport) int dn_gatefix(BYTE *base, uintptr_t *out)
+{
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+    IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt), *text = NULL;
+    for (int i = 0; i < nt->FileHeader.NumberOfSections; i++)
+        if (!memcmp(sec[i].Name, ".text", 6)) text = &sec[i];
+    uintptr_t gate = 0, site = 0;
+    if (!text || !gateViaString(base, base + text->VirtualAddress, text->Misc.VirtualSize, &gate, &site))
+        return 0;
+    out[0] = gate - (uintptr_t)base, out[1] = site - (uintptr_t)base;
+    return 1;
 }
 
 // Offline self-check (test_hash.c): the tile build's hash and noise against LuaJIT's

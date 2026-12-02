@@ -1,7 +1,8 @@
 # Native route: in-place mesh updates (living document)
 
 Status: **stages 1-6 done; in place whenever the mesh fits its buffer, lazy builder tables; addresses found by
-signature scan at load (survives game updates that keep the code)** (last update 2026-11-23).
+signature scan at load, with a string-anchored fallback and split bridge/feature resolution so an
+update is less likely to disable the Lua injection** (last update 2026-12-02).
 This file is updated every time something new is found. Newest entries go to the log at the end.
 
 ## Why
@@ -71,7 +72,19 @@ An object has at most 3 submeshes.
 3. **Stale CPU data.** Ray-cast copies, world box and collision keep the old heights. Mud meshes
    are not vehicle collision, but the camera ray and the bounds must be checked.
 4. **Game updates** move every address. Since 2026-11-23 the DLL finds all 17 by masked byte signature
-   at load (`g_sigs` in dnnative.c, ~0.6 s); any signature missing or not unique = native off, Lua path.
+   at load (`g_sigs` in dnnative.c, ~0.6 s). Since v10 (2026-12-02) a miss no longer takes everything
+   down: resolution is split into the injection bridge's own critical set (gate, ffi.load site,
+   GameEngineLua, and the 5 Lua C API functions registration uses) and the mesh-feature symbols. The
+   bridge installs whenever its critical set resolves; a moved mesh symbol (VB vtable, lock/unlock, GFX
+   context, ProceduralMesh vtable, touserdata/tolstring/pushfstring) disables only the call that needs
+   it (`NEED(...)` -> false, message), not the injection or the raw-stack helpers (scan / slumpScan /
+   tileCells / packGroup need none of them). The gate and ffi.load site also have a byte-signature-free
+   fallback (`gateViaString`): the LuaJIT string `"sandbox: ffi.load denied"` is `lea`-loaded inside
+   ffi.load, and the nearest preceding `call <gate>` checked by `test eax,eax; je near` (85 c0 0f 84;
+   loadlib loads the same string but uses a short je) is the site; the gate target is validated as
+   `mov eax,[rip+x]; ret` + int3 padding. Measured on the real 0.40.5 -> 0.40.6 update, NO signatured
+   function's bytes changed -- only addresses moved, which the masked scan already absorbs; the fallback
+   covers the residual case of a future build recompiling the gate or its neighbour.
    Struct offsets (ProceduralMesh +0x2a0 buffers, VB +0x30/+0x70, LuaJIT GC64 layout) are not scanned:
    `dnNative.probe` and the in-place fallback counter are the check after an update.
 5. **Crashes.** A wrong pointer kills the game. Reads are checked with `VirtualQuery`; writes only
@@ -279,6 +292,20 @@ Stage 0 tool: `tools/benchmark/ge_extensions/dntestNative.lua`
   part directly (LuaJIT GC64 GCtab: gct 11 at +9, array at +16, asize at +48; numbers are doubles), the
   C zbuf is double like the Lua emitter's. Verify: 2.36 M slump vertices, 1968 tile builds, 0 misses.
   8 Percherons run 2: 36.7-36.8 fps (Lua-only path 34.3, old ffi code 30.6, old game exe 39.0).
+
+- 2026-12-02, **helper v10 hardens the Lua injection against the next update** (proactive; no break on the
+  current build). Diffing the two consecutive builds (0.40.5 kept at ~/beamng-decomp vs 0.40.6 installed)
+  showed the real update changed no signatured function's bytes -- only addresses, already absorbed. So the
+  residual risk is a future recompile of a signatured function. Two changes: (1) `resolveSigs` splits the
+  17 symbols into the bridge-critical set (`g_bridgeSet`) and mesh features; the bridge installs on the
+  critical set alone, and each mesh function guards its own addresses with `NEED(...)` (clean false,message
+  fallback to the Lua path) so a moved graphics symbol no longer disables the injection or the raw-stack
+  helpers. (2) `gateViaString` recovers the gate + ffi.load site from the stable string
+  `"sandbox: ffi.load denied"` when their byte signatures move (see risk 4). Offline self-check extended:
+  `test_sigs.exe` now also asserts `dn_gatefix` returns the same gate (0x1215830) and site (0x126cbba) the
+  signatures do on the current exe. Behaviour on the current build is identical to v9 (all 17 still resolve;
+  fallback and NEED guards do not fire). Full Ghidra re-analysis of the 0.40.6 exe was also started this
+  session for later work.
 
 ## Lua C API (from the existing Ghidra project, 2026-11-14, NOT re-analysed)
 Found in the already-decompiled sandbox output (`~/beamng-decomp/out_sbx2/`), no new Ghidra run.
