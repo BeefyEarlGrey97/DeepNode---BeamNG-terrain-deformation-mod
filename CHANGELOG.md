@@ -11,6 +11,15 @@
 - Mud weight (`clods.mass`): the tyre mud cake adds its mass to the tread nodes (~55 kg per
   Kamaz tyre at coat 0.9, ~150 kg at full cake).
 
+### Fixed
+- Plow drag shook vehicles (wiggle): its direction came from report-to-report hub / node
+  positions, which lag and jitter with the suspension, and was held up to 0.35 s, so a parked
+  LC300 kept creeping at 0.05-0.1 m/s under 1-3 kN pushing in random directions. GE now sends
+  only the force size; the vehicle applies it each frame against its current velocity (a
+  damper, at most half the speed per frame), and the mud ahead is sampled along the vehicle's
+  velocity / the tyre heading. Parked: stops dead; driving: frame-to-frame yaw jitter equal to
+  plow off (0.0047 vs 0.0041 rad/s fresh mud, 0.0053 vs 0.0051 old ruts).
+
 ### Changed
 - `stamp.relaxKeep` 0.88 -> 0.94: settled ruts keep the paper elastic rebound (~0.02 R) instead
   of a hand value, ~7 % deeper.

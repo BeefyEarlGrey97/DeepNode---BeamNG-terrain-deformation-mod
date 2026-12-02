@@ -4967,19 +4967,19 @@ function P.plowPerWidth(K, z)
   return 0.67 * K.c * z * K.plowKc + 0.5 * (K.gamma or 16000) * z * z * K.plowKg
 end
 
--- Plow force (N, horizontal x, y) on a face of width b whose bottom is at zb, moving at
+-- Plow force magnitude (N) on a face of width b whose bottom is at zb, moving along
 -- (vx, vy): the drawn mud ahead (ahead m along the motion) above zb, capped at cap N.
+-- Only the size goes to the vehicle: it applies it against its own current velocity each
+-- frame (deepnode_vehicle.setPlow). A direction from these report positions lagged and
+-- jittered with the suspension, so the drag pushed a parked car about (wiggle, 2026-12-02).
 function P.plowForce(K, x, y, zb, vx, vy, b, ahead, cap)
-  local g = cfg.physics.plow
   local sp = sqrt(vx * vx + vy * vy)
-  if sp < 0.02 then return 0, 0 end
-  local ux, uy = vx / sp, vy / sp
-  local s = surfaceAt(x + ux * ahead, y + uy * ahead)
-  if not s then return 0, 0 end
+  if sp < 0.02 then return 0 end
+  local s = surfaceAt(x + vx / sp * ahead, y + vy / sp * ahead)
+  if not s then return 0 end
   local z = min(s - zb, ahead * 2)
-  if not (z > 0.005) then return 0, 0 end
-  local f = min(cap, (g.gain or 1) * b * P.plowPerWidth(K, z) * min(1, sp / (g.vRef or 0.4)))
-  return -ux * f, -uy * f
+  if not (z > 0.005) then return 0 end
+  return min(cap, (cfg.physics.plow.gain or 1) * b * P.plowPerWidth(K, z))
 end
 
 -- Mud surface or terrain height.
@@ -6311,6 +6311,14 @@ function M.onMudReport(vid, w, nodes, tris)
   local plowCfg = cfg.physics.plow
   if plowCfg and plowCfg.enabled == false then plowCfg = nil end
   local plow, plowN = nil, nil
+  -- plow: the mud ahead is sampled along the vehicle's own (smooth) velocity, not along
+  -- report-to-report positions of a hub or node (they jitter with the suspension)
+  local pvx, pvy = 0, 0
+  if plowCfg then
+    local veh = getObjectByID(vid)
+    local vv = veh and veh:getVelocity()
+    if vv and isFinite(vv.x) and isFinite(vv.y) then pvx, pvy = vv.x, vv.y end
+  end
   if type(w) == 'table' then
     for k = 1, #w - P.REPORT_STRIDE + 1, P.REPORT_STRIDE do
       local wi = w[k]
@@ -6412,7 +6420,7 @@ function M.onMudReport(vid, w, nodes, tris)
           end
           if prev then prev.still, prev.spin, prev.R = still, spin, R end
           -- bulldozing drag of the mud ahead of the tyre (before its own stamp carves it)
-          if plowCfg and phys and prev and prev.vx then
+          if plowCfg and phys then
             local b = W
             if type(Wt) == 'table' then
               local lo, hi = huge, -huge
@@ -6420,10 +6428,12 @@ function M.onMudReport(vid, w, nodes, tris)
               if hi > lo then b = hi - lo end
             end
             local cap = (plowCfg.maxLoadShare or 0.6) * ((isFinite(load) and load > 0) and load or ref)
-            local fx2, fy2 = P.plowForce(K, px, py, pz - R, prev.vx, prev.vy, b, (plowCfg.lookAhead or 0.6) * R, cap)
-            if fx2 ~= 0 or fy2 ~= 0 then
+            -- ahead along the tyre's heading, on the side the vehicle moves to
+            local along = pvx * fwx + pvy * fwy
+            local f = P.plowForce(K, px, py, pz - R, fwx * along, fwy * along, b, (plowCfg.lookAhead or 0.6) * R, cap)
+            if f > 0 then
               plow = plow or {}
-              plow[#plow + 1] = sfmt('%d,%.0f,%.0f', wi, fx2, fy2)
+              plow[#plow + 1] = sfmt('%d,%.0f', wi, f)
             end
           end
           if still then
@@ -6474,13 +6484,12 @@ function M.onMudReport(vid, w, nodes, tris)
         local K = P.setStampKind(P.kindAtWorld(x, y)) -- wall slope of the kind (no soil memory)
         local prev = vs.lastNode[cid]
         -- the belly / axle / bumper plows the mud ahead of it (before its own dent)
-        if plowCfg and prev and simTime - prev.t > 1e-3 and simTime - prev.t < 0.35 then
-          local dtn = simTime - prev.t
-          local fx2, fy2 = P.plowForce(K, x, y, z, (x - prev.x) / dtn, (y - prev.y) / dtn,
+        if plowCfg then
+          local f = P.plowForce(K, x, y, z, pvx, pvy,
             plowCfg.bodyWidth or 0.12, plowCfg.bodyAhead or 0.3, plowCfg.nodeMax or 6000)
-          if fx2 ~= 0 or fy2 ~= 0 then
+          if f > 0 then
             plowN = plowN or {}
-            plowN[#plowN + 1] = sfmt('%d,%.0f,%.0f', cid, fx2, fy2)
+            plowN[#plowN + 1] = sfmt('%d,%.0f', cid, f)
           end
         end
         if prev and simTime - prev.t < 0.35 and (x - prev.x) ^ 2 + (y - prev.y) ^ 2 < st.maxSweep * st.maxSweep then
@@ -6499,8 +6508,8 @@ function M.onMudReport(vid, w, nodes, tris)
   if plow or plowN or vs.plowed then
     local veh = getObjectByID(vid)
     if veh then
-      veh:queueLuaCommand(sfmt('if deepnode_vehicle and deepnode_vehicle.setPlow then deepnode_vehicle.setPlow({%s},%s) end',
-        plow and table.concat(plow, ',') or '', plowN and '{' .. table.concat(plowN, ',') .. '}' or 'nil'))
+      veh:queueLuaCommand(sfmt('if deepnode_vehicle and deepnode_vehicle.setPlow then deepnode_vehicle.setPlow({%s},%s,%.2f) end',
+        plow and table.concat(plow, ',') or '', plowN and '{' .. table.concat(plowN, ',') .. '}' or 'nil', plowCfg.vRef or 0.4))
     end
     vs.plowed = plow ~= nil or plowN ~= nil
   end
