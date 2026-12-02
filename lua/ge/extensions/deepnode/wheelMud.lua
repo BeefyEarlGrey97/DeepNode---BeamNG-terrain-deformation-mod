@@ -1514,7 +1514,7 @@ function M.onVehicleReset(vid)
   for _, W in pairs(V.wheels) do
     resetCoat(W)
     hideWheel(W)
-    W.gripSent = nil -- the vehicle put its tyres back on reset
+    W.gripSent, W.massSent = nil, nil -- the vehicle put its tyres back on reset
   end
 end
 
@@ -1544,8 +1544,11 @@ end
 local function restoreGrip()
   for vid, V in pairs(vehs) do
     local veh = getObjectByID(vid)
-    if veh then veh:queueLuaCommand('if deepnode_vehicle and deepnode_vehicle.setGrip then deepnode_vehicle.setGrip() end') end
-    for _, W in pairs(V.wheels) do W.gripSent = nil end
+    if veh then
+      veh:queueLuaCommand('if deepnode_vehicle and deepnode_vehicle.setGrip then deepnode_vehicle.setGrip() end')
+      veh:queueLuaCommand('if deepnode_vehicle and deepnode_vehicle.setMudMass then deepnode_vehicle.setMudMass() end')
+    end
+    for _, W in pairs(V.wheels) do W.gripSent, W.massSent = nil, nil end
   end
 end
 
@@ -1750,6 +1753,35 @@ local function sendGrip(veh, V, gc, force)
   if flat then veh:queueLuaCommand('if deepnode_vehicle and deepnode_vehicle.setGrip then deepnode_vehicle.setGrip({' .. table.concat(flat, ',') .. '}) end') end
 end
 
+-- Mud weight (clods.mass): cake mass of a wheel in kg = density x cake volume. Covered
+-- share coverMax x min(1, coat) at `thickness`, plus thicknessMax over coat 1..coatMax;
+-- area = tread (2 pi R x tyre widths) + sideShare x both sidewalls (rim to tread).
+local function mudKg(W, c, mc)
+  local coat = max(0, W.coat or 0)
+  if coat <= 0 then return 0 end
+  local R = max(0.1, W.R or 0.4)
+  local b = 0
+  for _, t in ipairs(W.tyres or {}) do b = b + (t.w or 0) end
+  if b <= 0 then b = W.width or 0.2 end
+  local rim = clamp(W.rimR or R * 0.58, R * 0.3, R * 0.85)
+  local area = 2 * math.pi * R * b + (mc.sideShare or 0.5) * #(W.tyres or { 1 }) * 2 * math.pi * (R * R - rim * rim)
+  local th = (c.coverMax or 0.92) * min(1, coat) * (c.thickness or 0.012)
+    + max(0, coat - 1) / max(0.1, (c.coatMax or 3) - 1) * (c.thicknessMax or 0.035)
+  return (mc.density or 1700) * area * th
+end
+local function sendMass(veh, V, c, mc, force)
+  local flat = nil
+  for idx, W in pairs(V.wheels) do
+    local kg = mudKg(W, c, mc)
+    if force or abs(kg - (W.massSent or 0)) >= (mc.step or 2) or (kg == 0 and (W.massSent or 0) ~= 0) then
+      flat = flat or {}
+      flat[#flat + 1] = sfmt('%d,%.1f', idx, kg)
+      W.massSent = kg
+    end
+  end
+  if flat then veh:queueLuaCommand('if deepnode_vehicle and deepnode_vehicle.setMudMass then deepnode_vehicle.setMudMass({' .. table.concat(flat, ',') .. '}) end') end
+end
+
 function M.update(dt)
   if not ctx or not enabled or not ctx.cfg.clods.enabled then return end
   updN = updN + 1
@@ -1769,6 +1801,11 @@ function M.update(dt)
       if gc and gc.enabled ~= false then
         V.gripAcc = (V.gripAcc or 0) + dt
         if V.gripAcc >= 1 / max(1, gc.hz or 4) then V.gripAcc = 0; sendGrip(veh, V, gc, false) end
+      end
+      local mc = c.mass
+      if mc and mc.enabled ~= false then
+        V.massAcc = (V.massAcc or 0) + dt
+        if V.massAcc >= 1 / max(1, gc and gc.hz or 4) then V.massAcc = 0; sendMass(veh, V, c, mc, false) end
       end
       local nearCam = (V.camD or 0) <= (c.lodNearDist or 20)
       local step = nearCam and (c.refStepNear or 4) or (c.refStepFar or 16)

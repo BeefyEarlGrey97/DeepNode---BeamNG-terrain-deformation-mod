@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Added
+- Bulldozing drag (`physics.plow`): tyres and chassis nodes pushing through the drawn mud (which
+  has no collision) now feel the Bekker / Wong bulldozing resistance of the mud ahead of them,
+  from per-kind soil cohesion, friction angle and weight (`stamp.kinds.<kind>.c/phi/gamma`). A
+  rocking Kamaz 6x6 now bogs in ~25 s in fresh mud (before: never); old ruts drag less than
+  fresh mud. See docs/REFERENCE.md "Mud drag and weight".
+- Mud weight (`clods.mass`): the tyre mud cake adds its mass to the tread nodes (~55 kg per
+  Kamaz tyre at coat 0.9, ~150 kg at full cake).
+
+### Changed
+- `stamp.relaxKeep` 0.88 -> 0.94: settled ruts keep the paper elastic rebound (~0.02 R) instead
+  of a hand value, ~7 % deeper.
+
 ### Fixed
 - Blocky berm walls: berm crests capped flat with single-cell notches drew as terraced facets. Berm
   vertices are now smoothed toward their 3 x 3 neighbourhood when drawn (`stamp.bermSmooth`, 1; render

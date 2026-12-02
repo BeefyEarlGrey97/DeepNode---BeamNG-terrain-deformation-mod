@@ -1,7 +1,9 @@
 -- deepnode_vehicle (vehicle Lua VM)
 -- Wheel/body reports and the vehicle's ground footprint (bounding box) to GE.
 -- Physics is BeamNG's own: the mod applies no forces, except the heavy-physics rut guide
--- (physics.heavy.rutGuide, setGuide below: the lateral push of rut walls on the hubs).
+-- (physics.heavy.rutGuide, setGuide below: the lateral push of rut walls on the hubs),
+-- the bulldozing drag of the drawn mud (physics.plow, setPlow) and the mud cake's mass on
+-- the tread nodes (clods.mass, setMudMass; obj:setNodeMass as vanilla fuelTank.lua).
 -- The vehicle drives on the lowered terrain (the hard floor) and the mud surface is
 -- drawn above it.
 --
@@ -748,12 +750,93 @@ function M.setGrip(flat)
   end
 end
 
+-- Mud weight (clods.mass): GE sends the cake mass per wheel (kg); it is spread over the
+-- tread nodes on top of their original mass, so it weighs on the axle and sits on the
+-- tyre's rim as rotating mass.
+local mudMass = {} -- [wheel list index] = kg applied
+local function applyMudMass(i, kg)
+  local w = wheelList[i]
+  if not w then mudMass[i] = nil; return end
+  local tn = w.treadNodes or {}
+  if #tn == 0 then return end
+  local per = max(0, kg) / #tn
+  for _, cid in ipairs(tn) do obj:setNodeMass(cid, obj:getOriginalNodeMass(cid) + per) end
+  mudMass[i] = kg > 0 and kg or nil
+end
+-- flat {index, kg, ...}; nil = every wheel back to its own mass
+function M.setMudMass(flat)
+  if type(flat) ~= 'table' then
+    for i in pairs(mudMass) do applyMudMass(i, 0) end
+    return
+  end
+  for k = 1, #flat - 1, 2 do
+    local i, kg = flat[k], flat[k + 1]
+    if isFinite(i) and isFinite(kg) then applyMudMass(floor(i), kg) end
+  end
+end
+
+-- Bulldozing drag (physics.plow): horizontal forces (N) from GE on wheels (split over the
+-- two hub nodes) and chassis nodes pushing through the drawn mud. Applied each frame
+-- until the list is 0.35 s old. wflat {index, fx, fy, ...}; nflat {cid, fx, fy, ...} or
+-- nil (no body report this time: the last body list stays)
+local plowW, plowN = {}, {}
+local plowWT, plowNT = -1, -1
+local function readTriples(t, flat)
+  for k = #t, 1, -1 do t[k] = nil end
+  for k = 1, #flat - 2, 3 do
+    local a, fx, fy = flat[k], flat[k + 1], flat[k + 2]
+    if isFinite(a) and isFinite(fx) and isFinite(fy) then
+      t[#t + 1] = floor(a); t[#t + 1] = fx; t[#t + 1] = fy
+    end
+  end
+end
+function M.setPlow(wflat, nflat)
+  if type(wflat) == 'table' then readTriples(plowW, wflat); plowWT = 0 end
+  if type(nflat) == 'table' then readTriples(plowN, nflat); plowNT = 0 end
+end
+
+-- probe: current plow forces (N, wheels / body, magnitude sums) and mud mass (kg)
+function M.physState()
+  local fw, fb, kg = 0, 0, 0
+  if plowWT >= 0 then for k = 1, #plowW - 2, 3 do fw = fw + sqrt(plowW[k + 1] ^ 2 + plowW[k + 2] ^ 2) end end
+  if plowNT >= 0 then for k = 1, #plowN - 2, 3 do fb = fb + sqrt(plowN[k + 1] ^ 2 + plowN[k + 2] ^ 2) end end
+  for _, m in pairs(mudMass) do kg = kg + m end
+  local e = electrics and electrics.values or {}
+  return sfmt('plowWheels %.0f N, plowBody %.0f N (%d nodes), mudMass %.1f kg, vehMass %.0f kg | gear %s rpm %.0f thr %.2f brk %.2f ws %.1f',
+    fw, fb, #plowN / 3, kg, vehMass, tostring(e.gear), e.rpm or 0, e.throttle or 0, e.brake or 0, e.wheelspeed or 0)
+end
+
 local gvec = nil
+local function applyPlow(dt)
+  gvec = gvec or vec3()
+  if plowWT >= 0 then
+    plowWT = plowWT + dt
+    if plowWT > 0.35 then plowWT = -1 else
+      for k = 1, #plowW - 2, 3 do
+        local w = wheelList[plowW[k]]
+        if w and not w.wd.isBroken then
+          gvec:set(plowW[k + 1] * 0.5, plowW[k + 2] * 0.5, 0)
+          obj:applyForceVectorTime(w.n1, gvec, dt)
+          obj:applyForceVectorTime(w.n2, gvec, dt)
+        end
+      end
+    end
+  end
+  if plowNT >= 0 then
+    plowNT = plowNT + dt
+    if plowNT > 0.35 then plowNT = -1 else
+      for k = 1, #plowN - 2, 3 do
+        gvec:set(plowN[k + 1], plowN[k + 2], 0)
+        obj:applyForceVectorTime(plowN[k], gvec, dt)
+      end
+    end
+  end
+end
+
 local function applyGuide(dt)
   if guideT < 0 then return end
   guideT = guideT + dt
   if guideT > 0.35 then guideT = -1; return end
-  gvec = gvec or vec3()
   for i, f in pairs(guide) do
     local w = wheelList[i]
     if w and f ~= 0 and not w.wd.isBroken then
@@ -772,6 +855,7 @@ end
 
 local function updateGFX(dt)
   if not configured then return end
+  applyPlow(dt)
   applyGuide(dt)
   accStats = accStats + dt
   if accStats >= 1 then
@@ -809,6 +893,8 @@ end
 
 local function onReset()
   M.setGrip(nil) -- GE resends from the fresh (clean) coat
+  M.setMudMass(nil)
+  plowWT, plowNT = -1, -1
   ncand = 0
   ncandTri = 0
   guideT = -1
@@ -831,7 +917,7 @@ end
 
 M.updateGFX = updateGFX
 M.onReset = onReset
-M.onExtensionUnloaded = function() M.setGrip(nil) end
+M.onExtensionUnloaded = function() M.setGrip(nil); M.setMudMass(nil) end
 M.onBeamBroke = onBeamBroke
 
 return M

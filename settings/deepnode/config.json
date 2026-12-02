@@ -193,7 +193,7 @@
     "relaxHz": 5,
     "relaxTime": 3,
     "relaxWindow": 0.3,
-    "relaxKeep": 0.88,
+    "relaxKeep": 0.94,
     "relaxKeepBerm": 0.9,
     "shoulderFactor": 0.25,
     "maxSweep": 3,

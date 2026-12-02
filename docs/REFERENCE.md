@@ -731,7 +731,7 @@ the overlap keeps its ruts, tiles outside it are dropped and their terrain resto
 | `torqueDigRate` | 0.08 | Dig under a driven wheel per s per unit of traction ratio (drive force / wheel load) above `torqueDigStart`; capped like spin digging. Heavy mode: the floor follows, so a rear-wheel-drive car squats into the mud under hard throttle |
 | `torqueDigStart` | 0.25 | Traction ratio below which drive torque does not dig |
 | `refWheelLoad` | 3500 | Wheel load (N) the dig numbers are tuned for; heavier digs more |
-| `relaxKeep` | 0.75 | Share of the deepest rut that stays after settling |
+| `relaxKeep` | 0.94 (code 0.75) | Share of the deepest rut that stays after settling (paper rebound 0.02 R, see Mud drag and weight) |
 | `relaxKeepBerm` | 0.8 | Share of the highest berm that stays after settling |
 | `shoulderFactor` | 0.25 | Tyre shoulder radius as a share of the tyre width |
 | `maxSweep` | 3 | Longer jumps between two reports are treated as a teleport |
@@ -1042,6 +1042,38 @@ effect shader fails to compile; it keeps drawing the old one).
 ## Sector auto size (2026-10-27)
 
 - `sectors.autoSize` (true): choose the sector size at start from the map's meshed soft area (soft kinds whose heavy floor lift is below their sink depth, soft clusters drawn low near grass, plus zones in vanilla mode), so that a camera in the biggest region sees at most `sectors.autoMaxObjects` (50) sectors within `sectors.loadRadius`. Clamped between `sectors.tiles` (minimum, GUI "Sector size") and `sectors.autoMaxTiles` (8). The choice is logged (`sector size: ...`).
+
+## Mud drag and weight (`physics.plow`, `clods.mass`, 2026-12-02)
+
+Grounded in the terramechanics papers studied on 2026-12-02 (notes in
+`docs/RESEARCH_mud_tyre_papers.md`).
+
+- Bulldozing (`physics.plow`): the drawn mud has no collision, so a tyre or a belly pushing
+  through it felt nothing. Each wheel and each chassis node under the mud now gets the Bekker /
+  Wong bulldozing resistance of the mud ahead of it: Rb = b (0.67 c z Kc + 0.5 gamma z^2 Kgamma),
+  Kc = (Nc - tan phi) cos^2 phi, Kgamma = (2 Ngamma / tan phi + 1) cos^2 phi (Vesic factors).
+  z = drawn surface `lookAhead` x R ahead along the motion above the tyre bottom (or the node):
+  a tyre in an old rut meets little new mud, so multi-pass gets easier. Opposes the horizontal
+  motion, x min(1, speed / `vRef`), wheel force <= `maxLoadShare` x its load, node force <=
+  `nodeMax`, `bodyWidth` m of face per node. Soil values per kind: `stamp.kinds.<kind>.c` (Pa),
+  `phi` (deg), `gamma` (N/m^3): mud 6000 / 10 / 16000 (soft saturated clay; field clay in
+  Battiato 2014: 24.4 kPa, 18 deg), sand 1000 / 30 / 15500, snow 1000 / 20 / 3000, firm
+  10000 / 25 / 17000. Mud at z 0.2 m: 11.0 kN per m of width.
+- Mud weight (`clods.mass`): the tyre cake is mass on the tread nodes (`obj:setNodeMass` on top
+  of `getOriginalNodeMass`, as vanilla fuelTank.lua): density x (tread 2 pi R b + `sideShare` x
+  sidewalls) x cake thickness (`clods.thickness` covered share, + `thicknessMax` over coat
+  1..coatMax). Kamaz tyre at coat ~0.9: ~55 kg; full cake ~150 kg. Sent with the grip (`hz`),
+  when it moved by `step` kg.
+- Measured (gridmap_v2 mud pit, Kamaz 63501 6x6, dnBog rocking 4 s fwd / 4 s rev, 40 s):
+  off: rock peaks 2.0-2.6 m/s all run, ~4 m per rock, never bogs. On: peaks 1.6 -> 0.4 m/s
+  after ~25 s, wheels spin 2 m/s at 0.3 m/s ground speed, belly in the mud 0.27 m: bogged, as
+  the real truck. Wheel plow ~25 kN (0.2 x weight) on fresh mud, body plow up to 20 kN.
+  Full throttle from a standstill in fresh mud, 30 s: off 72 m, on 32-36 m (gain 1 or 0.5:
+  the auto gearbox shifts up under the load, the throttle cut lets the drag stop the truck,
+  3rd gear lugs at 700 rpm: hold a low gear in deep mud). Mass alone: no measurable change.
+- Rebound (`stamp.relaxKeep` 0.88 -> 0.94): Tsitouridis 2019 puts the rear contact at ~0.2 R
+  from elastic recovery, a rebound of R (1 - cos(asin 0.2)) = 0.02 R (1.2 cm on R 0.6), 6 % of
+  a 0.2 m Bekker rut.
 
 ## Bearing sinkage (`stamp.bearing`, 2026-11-08)
 

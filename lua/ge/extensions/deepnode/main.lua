@@ -414,19 +414,21 @@ local defaults = {
     --    game-soft values, Percheron wheel (18 kN, 0.39 m wide, R 0.6) ~0.2 m in mud, ~0.1 m in sand
     kinds = {
       mud = { bermFraction = 0.85, maxSlope = 1.0, soilN = 0.5, soften = 0.1, slipBeta = 0.2, spinDig = 0.8, spinDigMax = 0.3,
-              kc = 800, kphi = 90000,
+              kc = 800, kphi = 90000, c = 6000, phi = 10, gamma = 16000,
               rimDepth = 0, bermCap = 0.2, bermPeak = 0.4, bermWidthFactor = 1.0, bow = 0.45, bowLen = 0.75 },
       sand = { bermFraction = 0.5, maxSlope = 0.7, bermDepthRef = 0.1, soilN = 1.1, soften = 0, slipBeta = 1.0, spinDig = 1.4,
-               kc = 20000, kphi = 1600000,
+               kc = 20000, kphi = 1600000, c = 1000, phi = 30, gamma = 15500,
                bermCap = 0.16, bermPeak = 0.35, bow = 0.4, bowLen = 0.45 },
       -- snow compacts under the tyre more than it is pushed aside (small berms), the walls
       -- of a packed rut stand steep; Bekker n for snow ~1.0-1.6 (Wong, Terramechanics);
       -- first values, to tune on polish_roads_winter
       snow = { bermFraction = 0.15, maxSlope = 1.4, soilN = 1.3, soften = 0, slipBeta = 0.5, spinDig = 1.0,
+               c = 1000, phi = 20, gamma = 3000,
                bermCap = 0.12, bermPeak = 0.35, bow = 0.25 },
       -- firm (grass, dirt): turf and packed soil compact, little is pushed aside; spinning
       -- tears it up slowly
-      firm = { bermFraction = 0.2, maxSlope = 1.6, soilN = 0.8, soften = 0, slipBeta = 0.15, spinDig = 0.4 },
+      firm = { bermFraction = 0.2, maxSlope = 1.6, soilN = 0.8, soften = 0, slipBeta = 0.15, spinDig = 0.4,
+               c = 10000, phi = 25, gamma = 17000 },
     },
     -- Soil memory (Bekker multi-pass rule, Chrono SCM yield memory): a cell remembers how
     -- many tyre passes it took and how deep the first one went (z1). Pass N may carve down
@@ -472,6 +474,13 @@ local defaults = {
     -- the bog video spins on clay-packed tyres). Tread node friction x (1 - kinds[coat kind]
     -- x min(1, coat)), sent hz times per s when it moved by step (wheelMud sendGrip)
     grip = { enabled = true, hz = 4, step = 0.03, kinds = { mud = 0.45, snow = 0.2, sand = 0.1 } },
+    -- mud weight: the cake is real mass on the tread nodes (sent with the grip, same rate),
+    -- density (kg/m^3, wet clay ~1600-1900) x cake volume: tread (2 pi R x width) plus
+    -- sideShare of both sidewalls, cake thickness from thickness / thicknessMax below.
+    -- A Ural tyre at full cake carries ~150 kg on its rim: more weight, more sinkage and
+    -- a heavy flywheel the engine must spin up (a caked wheel stops spinning free).
+    -- step: kg change before a resend
+    mass = { enabled = true, density = 1700, sideShare = 0.5, step = 2 },
     -- clod texture: BeamNG's decal-road mud set
     texDir = '/assets/materials/decalroad/mud/mud_large/',
     texBase = 't_mud_large',
@@ -755,6 +764,18 @@ local defaults = {
       -- tyre width + edge on each side
       rutGuide = { enabled = true, gain = 1.0, maxSlope = 1.0, edge = 0.05 },
     },
+    -- Bulldozing (plow) drag: the drawn mud has no collision, so a tyre or a belly pushing
+    -- through it felt nothing. Each wheel and each chassis node under the mud gets the
+    -- Bekker / Wong bulldozing resistance of the mud ahead of it (stamp.kinds c, phi, gamma):
+    --   Rb = b (0.67 c z Kc + 0.5 gamma z^2 Kgamma)
+    --   Kc = (Nc - tan phi) cos^2 phi, Kgamma = (2 Ngamma / tan phi + 1) cos^2 phi
+    -- z: drawn surface ahead (lookAhead x R along the motion) above the tyre bottom /
+    -- node; a tyre following an old rut meets little new mud (multi-pass gets easier).
+    -- Opposes the horizontal motion, x min(1, speed / vRef) (no push at a standstill),
+    -- gain x; a wheel's at most maxLoadShare x its load, a node's at most nodeMax N;
+    -- bodyWidth: m of plowing face per chassis node. Applied by deepnode_vehicle.setPlow.
+    plow = { enabled = true, gain = 1.0, vRef = 0.4, lookAhead = 0.6, maxLoadShare = 0.6,
+      bodyWidth = 0.12, bodyAhead = 0.3, nodeMax = 6000 },
   },
   -- Frame-rate governor. All mesh uploads of a frame (tiles, sectors, tyre mud) share an
   -- upload budget in ms (tileMesh.canUpload). Once a second the budget shrinks when the
@@ -4930,6 +4951,37 @@ function P.rutGuide(px, py, axx, axy, Wt, load)
   return -(g.gain or 1) * load * slope
 end
 
+-- Bulldozing resistance (physics.plow, Bekker 1960 / Wong "Theory of Ground Vehicles"):
+-- force per m of plowing face at sinkage z for soil kind K (c Pa, phi deg, gamma N/m^3).
+-- Bearing factors (Vesic): Nq = e^(pi tan phi) tan^2(45 + phi / 2), Nc = (Nq - 1) cot phi,
+-- Ngamma = 2 (Nq + 1) tan phi; cached on K.
+function P.plowPerWidth(K, z)
+  if not (K and K.c and z > 0) then return 0 end
+  if not K.plowKc then
+    local ph = math.rad(max(1, K.phi or 10))
+    local t, c2 = math.tan(ph), math.cos(ph) ^ 2
+    local Nq = math.exp(math.pi * t) * math.tan(math.pi / 4 + ph / 2) ^ 2
+    K.plowKc = ((Nq - 1) / t - t) * c2
+    K.plowKg = (4 * (Nq + 1) + 1) * c2 -- 2 Ngamma / tan phi + 1 with Ngamma = 2 (Nq + 1) tan phi
+  end
+  return 0.67 * K.c * z * K.plowKc + 0.5 * (K.gamma or 16000) * z * z * K.plowKg
+end
+
+-- Plow force (N, horizontal x, y) on a face of width b whose bottom is at zb, moving at
+-- (vx, vy): the drawn mud ahead (ahead m along the motion) above zb, capped at cap N.
+function P.plowForce(K, x, y, zb, vx, vy, b, ahead, cap)
+  local g = cfg.physics.plow
+  local sp = sqrt(vx * vx + vy * vy)
+  if sp < 0.02 then return 0, 0 end
+  local ux, uy = vx / sp, vy / sp
+  local s = surfaceAt(x + ux * ahead, y + uy * ahead)
+  if not s then return 0, 0 end
+  local z = min(s - zb, ahead * 2)
+  if not (z > 0.005) then return 0, 0 end
+  local f = min(cap, (g.gain or 1) * b * P.plowPerWidth(K, z) * min(1, sp / (g.vRef or 0.4)))
+  return -ux * f, -uy * f
+end
+
 -- Mud surface or terrain height.
 function M.groundAt(x, y)
   local z = surfaceAt(x, y)
@@ -6256,6 +6308,9 @@ function M.onMudReport(vid, w, nodes, tris)
   local guide = nil
   local heavyGuide = cfg.physics.mode == 'heavy' and cfg.physics.heavy and cfg.physics.heavy.rutGuide
     and cfg.physics.heavy.rutGuide.enabled ~= false
+  local plowCfg = cfg.physics.plow
+  if plowCfg and plowCfg.enabled == false then plowCfg = nil end
+  local plow, plowN = nil, nil
   if type(w) == 'table' then
     for k = 1, #w - P.REPORT_STRIDE + 1, P.REPORT_STRIDE do
       local wi = w[k]
@@ -6356,6 +6411,21 @@ function M.onMudReport(vid, w, nodes, tris)
             end
           end
           if prev then prev.still, prev.spin, prev.R = still, spin, R end
+          -- bulldozing drag of the mud ahead of the tyre (before its own stamp carves it)
+          if plowCfg and phys and prev and prev.vx then
+            local b = W
+            if type(Wt) == 'table' then
+              local lo, hi = huge, -huge
+              for _, ty in ipairs(Wt) do lo = min(lo, ty.o - ty.w * 0.5); hi = max(hi, ty.o + ty.w * 0.5) end
+              if hi > lo then b = hi - lo end
+            end
+            local cap = (plowCfg.maxLoadShare or 0.6) * ((isFinite(load) and load > 0) and load or ref)
+            local fx2, fy2 = P.plowForce(K, px, py, pz - R, prev.vx, prev.vy, b, (plowCfg.lookAhead or 0.6) * R, cap)
+            if fx2 ~= 0 or fy2 ~= 0 then
+              plow = plow or {}
+              plow[#plow + 1] = sfmt('%d,%.0f,%.0f', wi, fx2, fy2)
+            end
+          end
           if still then
             -- skip
           elseif prev and simTime - prev.t < 0.35 and (tgx - prev.x) ^ 2 + (tgy - prev.y) ^ 2 < st.maxSweep * st.maxSweep then
@@ -6401,8 +6471,18 @@ function M.onMudReport(vid, w, nodes, tris)
     for k = 1, #nodes - 3, 4 do
       local cid, x, y, z = nodes[k], nodes[k + 1], nodes[k + 2], nodes[k + 3]
       if isFinite(cid) and isFinite(x) and isFinite(y) and isFinite(z) then
-        P.setStampKind(P.kindAtWorld(x, y)) -- wall slope of the kind (no soil memory)
+        local K = P.setStampKind(P.kindAtWorld(x, y)) -- wall slope of the kind (no soil memory)
         local prev = vs.lastNode[cid]
+        -- the belly / axle / bumper plows the mud ahead of it (before its own dent)
+        if plowCfg and prev and simTime - prev.t > 1e-3 and simTime - prev.t < 0.35 then
+          local dtn = simTime - prev.t
+          local fx2, fy2 = P.plowForce(K, x, y, z, (x - prev.x) / dtn, (y - prev.y) / dtn,
+            plowCfg.bodyWidth or 0.12, plowCfg.bodyAhead or 0.3, plowCfg.nodeMax or 6000)
+          if fx2 ~= 0 or fy2 ~= 0 then
+            plowN = plowN or {}
+            plowN[#plowN + 1] = sfmt('%d,%.0f,%.0f', cid, fx2, fy2)
+          end
+        end
         if prev and simTime - prev.t < 0.35 and (x - prev.x) ^ 2 + (y - prev.y) ^ 2 < st.maxSweep * st.maxSweep then
           P.stampBody(prev.x, prev.y, prev.z, x, y, z)
         else
@@ -6413,6 +6493,16 @@ function M.onMudReport(vid, w, nodes, tris)
         vs.lastNode[cid] = prev
       end
     end
+  end
+  -- body nodes come every bodyEvery-th report: their forces stay until the next ones (the
+  -- vehicle keeps each list until it is replaced or 0.35 s old)
+  if plow or plowN or vs.plowed then
+    local veh = getObjectByID(vid)
+    if veh then
+      veh:queueLuaCommand(sfmt('if deepnode_vehicle and deepnode_vehicle.setPlow then deepnode_vehicle.setPlow({%s},%s) end',
+        plow and table.concat(plow, ',') or '', plowN and '{' .. table.concat(plowN, ',') .. '}' or 'nil'))
+    end
+    vs.plowed = plow ~= nil or plowN ~= nil
   end
   if phys and type(tris) == 'table' and #tris >= 10 and (vs.lod or 1) < 3 and cfg.stamp.hull ~= false then
     P.stampHull(vs, tris)
