@@ -395,6 +395,12 @@ Update 2026-11-11: slick tyres (`clods.grip`) built and verified, but grip is no
 mud (150 s rocking: same slow-down with or without, loss 0.45 or 0.7). Over 150 s the truck does
 bog gradually from the deep holes alone: top speed per rock 3.5 -> 1.7-2.0 m/s fwd, 0.4-0.7 rev,
 spin up to 2 m/s, sink 0.6 m. Lever left: drag on the body nodes in the soft layer.
+Update 2026-12-02: bulldozing drag on wheels and body nodes (`physics.plow`) + mud weight
+(`clods.mass`) built: a rocking Kamaz 6x6 bogs in ~25 s (REFERENCE "Mud drag and weight"). Open:
+only the Kamaz on gridmap_v2 tested (exotic edition); Percheron / Ural / cars, sand, snow, the
+8-truck bench not run; plow forces are sent at report rate (30 Hz / LOD) and held up to 0.35 s;
+the auto gearbox shift-hunts in deep mud (stalls the truck: realistic, but players may need a
+low gear); paper rebound only as a global relaxKeep (per-wheel needs a per-vertex keep).
 
 ## 32. Pre-bearing depth back (2026-11-09, f94874a)
 
