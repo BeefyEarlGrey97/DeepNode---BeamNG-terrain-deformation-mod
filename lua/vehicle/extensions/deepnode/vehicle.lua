@@ -775,60 +775,71 @@ function M.setMudMass(flat)
   end
 end
 
--- Bulldozing drag (physics.plow): horizontal forces (N) from GE on wheels (split over the
--- two hub nodes) and chassis nodes pushing through the drawn mud. Applied each frame
--- until the list is 0.35 s old. wflat {index, fx, fy, ...}; nflat {cid, fx, fy, ...} or
--- nil (no body report this time: the last body list stays)
+-- Bulldozing drag (physics.plow): force sizes (N) from GE for wheels (split over the two
+-- hub nodes) and chassis nodes pushing through the drawn mud. Each frame they act against
+-- the vehicle's CURRENT horizontal velocity, x min(1, speed / vRef): a damper that can only
+-- take energy out. (Directions sent from GE came from report positions: they lagged and
+-- jittered with the suspension and shook a parked car, 2026-12-02.) Kept until the list is
+-- 0.35 s old. wflat {index, N, ...}; nflat {cid, N, ...} or nil (no body report this
+-- time: the last body list stays)
 local plowW, plowN = {}, {}
 local plowWT, plowNT = -1, -1
-local function readTriples(t, flat)
+local plowVRef = 0.4
+local function readPairs(t, flat)
   for k = #t, 1, -1 do t[k] = nil end
-  for k = 1, #flat - 2, 3 do
-    local a, fx, fy = flat[k], flat[k + 1], flat[k + 2]
-    if isFinite(a) and isFinite(fx) and isFinite(fy) then
-      t[#t + 1] = floor(a); t[#t + 1] = fx; t[#t + 1] = fy
-    end
+  for k = 1, #flat - 1, 2 do
+    local a, f = flat[k], flat[k + 1]
+    if isFinite(a) and isFinite(f) and f > 0 then t[#t + 1] = floor(a); t[#t + 1] = f end
   end
 end
-function M.setPlow(wflat, nflat)
-  if type(wflat) == 'table' then readTriples(plowW, wflat); plowWT = 0 end
-  if type(nflat) == 'table' then readTriples(plowN, nflat); plowNT = 0 end
+function M.setPlow(wflat, nflat, vRef)
+  if type(wflat) == 'table' then readPairs(plowW, wflat); plowWT = 0 end
+  if type(nflat) == 'table' then readPairs(plowN, nflat); plowNT = 0 end
+  if isFinite(vRef) and vRef > 0.05 then plowVRef = vRef end
 end
 
--- probe: current plow forces (N, wheels / body, magnitude sums) and mud mass (kg)
+-- probe: current plow force sizes (N, wheels / body) and mud mass (kg)
 function M.physState()
   local fw, fb, kg = 0, 0, 0
-  if plowWT >= 0 then for k = 1, #plowW - 2, 3 do fw = fw + sqrt(plowW[k + 1] ^ 2 + plowW[k + 2] ^ 2) end end
-  if plowNT >= 0 then for k = 1, #plowN - 2, 3 do fb = fb + sqrt(plowN[k + 1] ^ 2 + plowN[k + 2] ^ 2) end end
+  if plowWT >= 0 then for k = 2, #plowW, 2 do fw = fw + plowW[k] end end
+  if plowNT >= 0 then for k = 2, #plowN, 2 do fb = fb + plowN[k] end end
   for _, m in pairs(mudMass) do kg = kg + m end
   local e = electrics and electrics.values or {}
   return sfmt('plowWheels %.0f N, plowBody %.0f N (%d nodes), mudMass %.1f kg, vehMass %.0f kg | gear %s rpm %.0f thr %.2f brk %.2f ws %.1f',
-    fw, fb, #plowN / 3, kg, vehMass, tostring(e.gear), e.rpm or 0, e.throttle or 0, e.brake or 0, e.wheelspeed or 0)
+    fw, fb, #plowN / 2, kg, vehMass, tostring(e.gear), e.rpm or 0, e.throttle or 0, e.brake or 0, e.wheelspeed or 0)
 end
 
-local gvec = nil
+local gvec = vec3()
 local function applyPlow(dt)
-  gvec = gvec or vec3()
+  if plowWT >= 0 then plowWT = plowWT + dt; if plowWT > 0.35 then plowWT = -1 end end
+  if plowNT >= 0 then plowNT = plowNT + dt; if plowNT > 0.35 then plowNT = -1 end end
+  if plowWT < 0 and plowNT < 0 then return end
+  local vel = obj:getVelocity()
+  local vx, vy = vel.x, vel.y
+  local sp = sqrt(vx * vx + vy * vy)
+  if not (sp > 0.005) then return end
+  local sum = 0
+  if plowWT >= 0 then for k = 2, #plowW, 2 do sum = sum + plowW[k] end end
+  if plowNT >= 0 then for k = 2, #plowN, 2 do sum = sum + plowN[k] end end
+  -- N per (m/s): below vRef the drag is viscous (sum / vRef); held for a whole frame, so it
+  -- may take at most half the speed per frame or it overshoots and shakes a light vehicle
+  local c = min(1 / max(sp, plowVRef), 0.5 * max(vehMass, 100) / max(dt * sum, 1e-6))
   if plowWT >= 0 then
-    plowWT = plowWT + dt
-    if plowWT > 0.35 then plowWT = -1 else
-      for k = 1, #plowW - 2, 3 do
-        local w = wheelList[plowW[k]]
-        if w and not w.wd.isBroken then
-          gvec:set(plowW[k + 1] * 0.5, plowW[k + 2] * 0.5, 0)
-          obj:applyForceVectorTime(w.n1, gvec, dt)
-          obj:applyForceVectorTime(w.n2, gvec, dt)
-        end
+    for k = 1, #plowW - 1, 2 do
+      local w = wheelList[plowW[k]]
+      if w and not w.wd.isBroken then
+        local h = -0.5 * plowW[k + 1] * c
+        gvec:set(vx * h, vy * h, 0)
+        obj:applyForceVectorTime(w.n1, gvec, dt)
+        obj:applyForceVectorTime(w.n2, gvec, dt)
       end
     end
   end
   if plowNT >= 0 then
-    plowNT = plowNT + dt
-    if plowNT > 0.35 then plowNT = -1 else
-      for k = 1, #plowN - 2, 3 do
-        gvec:set(plowN[k + 1], plowN[k + 2], 0)
-        obj:applyForceVectorTime(plowN[k], gvec, dt)
-      end
+    for k = 1, #plowN - 1, 2 do
+      local h = -plowN[k + 1] * c
+      gvec:set(vx * h, vy * h, 0)
+      obj:applyForceVectorTime(plowN[k], gvec, dt)
     end
   end
 end
