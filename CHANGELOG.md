@@ -1,6 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [0.9.0] — 2026-12-03 — mud drag, smoother frames
+
+### Fixed
+- Stutter with the fps limiter or vsync on: driving into fresh mud uploaded up to six first
+  meshes of rut-front tiles in one frame (8-11 ms of uploads), which a 60 fps cap shows as a
+  dropped frame. With vsync or the limiter on, dig uploads now stop for the frame after `ring.digMsMax` (4) ms
+  (uncapped play is unchanged). Limiter 60,
+  2 Percherons, gridmap_v2, cold start, interleaved: frames over 20 ms 46 / 248 -> 14 / 124,
+  low 1 % 52.6 / 49.8 -> 56.3 / 53.9 fps, rut lag unchanged.
 
 ### Added
 - Bulldozing drag (`physics.plow`): tyres and chassis nodes pushing through the drawn mud (which
