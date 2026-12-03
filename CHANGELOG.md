@@ -1,6 +1,17 @@
 # Changelog
 
-## [Unreleased]
+## [0.9.0] — 2026-12-03 — mud drag, smoother frames (Exotic: helper v10)
+
+### Fixed
+- Stutter with the fps limiter or vsync on: driving into fresh mud uploaded up to six first
+  meshes of rut-front tiles in one frame (8-11 ms of uploads), which a 60 fps cap shows as a
+  dropped frame. With vsync or the limiter on, dig uploads now stop for the frame after
+  `ring.digMsMax` (4) ms (uncapped play is unchanged). Limiter 60, 2 Percherons, gridmap_v2,
+  cold start: Exotic frames over 20 ms 800 -> 43, low 1 % 43.4 -> 52.0 fps; Lua-only 46 / 248
+  -> 14 / 124; rut lag unchanged.
+
+### Added (DeepNode Exotic only)
+- docs/INSTALL_NATIVE.md: step-by-step install, check, uninstall and build of the helper DLL.
 
 ### Added
 - Bulldozing drag (`physics.plow`): tyres and chassis nodes pushing through the drawn mud (which

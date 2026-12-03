@@ -3,15 +3,18 @@
 # DeepNode Exotic
 
 > **Exotic edition** (branch `exotic`): DeepNode plus a native helper DLL (`native/`, installed as
-> `Bin64\mswsock.dll`) that will update mud meshes in place instead of rebuilding them. Experimental,
-> one game build only (0.40.5), Windows only. The Lua-only edition is the `main` / `test` branch.
+> `Bin64\mswsock.dll`) that updates mud meshes in place instead of rebuilding them and runs the tile
+> build in C. Experimental, Windows only, BeamNG 0.40.6 (the helper turns itself off on a game build
+> it does not recognise). The Lua-only edition is the `main` / `test` branch.
 > Enable only ONE of the two editions in the mod manager: they share every Lua path.
-> Details and status: [docs/NATIVE_DLL.md](docs/NATIVE_DLL.md).
+> **Install step by step (mod zip + DLL): [docs/INSTALL_NATIVE.md](docs/INSTALL_NATIVE.md).**
+> How the helper works: [docs/NATIVE_DLL.md](docs/NATIVE_DLL.md).
 
 Terrain deformation for BeamNG.drive 0.40: deep mud and sand that sink, rut and remember every tyre.
 
-**Install:** download `DeepNode-v0.6.0.zip` from [Releases](../../releases) and drop it, unextracted, into
-`%LOCALAPPDATA%\BeamNG\BeamNG.drive\current\mods\`. *Physics* **HEAVY** is the default (DeepNode
+**Install:** download `DeepNode-Exotic-v0.9.0.zip` and `mswsock.dll` from the `v0.9.0-exotic` release on
+[Releases](../../releases). The zip goes, unextracted, into `%LOCALAPPDATA%\BeamNG\BeamNG.drive\current\mods\`,
+the DLL into the game's `Bin64` folder ([docs/INSTALL_NATIVE.md](docs/INSTALL_NATIVE.md)). *Physics* **HEAVY** is the default (DeepNode
 window, Run tab); decal roads on the mud and sand are under **Decal roads on mud** (default: shader, the roads
 drawn on the dug mud; pre-rutted roads off). To set the mod UI keybinds: Search for DeepNode under Controls
 
