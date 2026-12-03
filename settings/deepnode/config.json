@@ -138,6 +138,7 @@
     "smallChangeWait": 0.05,
     "digNearDist": 70,
     "digMaxPerFrame": 6,
+    "digMsMax": 4,
     "digEvery": 1,
     "deepenRebuildHz": 20,
     "outViewMaxDefer": 1,

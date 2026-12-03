@@ -7095,6 +7095,9 @@ function P.rebuildTiles()
   -- rut lag; with a 60 fps cap 45.7 -> 45.8, low1 28 -> 31; 4: +2 fps more, front lag +20 ms)
   -- (3: no frames over 45 ms with 8 trucks but rut lag +45 ms: rejected, visuals first)
   local digMax = cfg.ring.digMaxPerFrame or 6
+  -- only under a frame cap (vsync / fps limiter): uncapped it gained nothing and fresh-rut
+  -- lag rose ~10 ms (2026-12-03)
+  local digMsMax = P.frameCap and cfg.ring.digMsMax or 1e9
   local digDone = 0
   -- Every frame that draws a freshly uploaded mesh costs the engine ~1 ms (shadow pass,
   -- measured; size does not matter): dig uploads only every digEvery-th frame, all
@@ -7112,7 +7115,9 @@ function P.rebuildTiles()
     local t = P.rebuildList[k]
     local dig = t.digNow and t.prio <= digR2 or deepenFast and t.seenDeepen
     if dig then
-      if digDone >= digMax then break end
+      -- and at most digMsMax ms of uploads in the frame (at least one dig): six first meshes
+      -- of fresh tiles made 8-11 ms upload frames that a 60 fps cap shows as stutter
+      if digDone >= digMax or (digDone > 0 and tm.uploadMsThisFrame() >= digMsMax) then break end
     elseif done >= cfg.ring.maxTileBuildsPerFrame or (done > 0 and timer:stop() > cfg.ring.meshBudgetMs) then
       break
     end
@@ -7550,6 +7555,10 @@ function P.samplePerf(dtReal)
   pf.meshBuildsPerSec = (builds - pf.lastBuilds) / pf.realAcc
   pf.lastBuilds = builds
   pf.fps = pf.frameN / pf.realAcc
+  -- vsync or the game's fps limiter on (rebuildTiles' digMsMax), read once a second
+  local okV, vs = pcall(settings.getValue, 'vsync')
+  local okL, lim = pcall(settings.getValue, 'fpsLimitEnabled')
+  P.frameCap = (okV and vs == true) or (okL and lim == true)
   pf.frameAvg = pf.frameN > 0 and pf.frameSum / pf.frameN or 0
   P.governor(pf.fps)
   pf.frameSum, pf.frameN, pf.realAcc = 0, 0, 0
