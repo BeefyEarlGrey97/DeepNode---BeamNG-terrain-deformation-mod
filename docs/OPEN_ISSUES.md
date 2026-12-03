@@ -527,6 +527,10 @@ beside its print.
   engine draw cost) and dig bursts make frames uneven. digMaxPerFrame 6 helped low1; a
   limiter-aware budget did not (dropped). Next lever: fewer uploads per visible change
   (user GUI tileRebuildHz 60 / maxMeshBuildsPerSec 400 are far above the defaults 5 / 33).
+  2026-12-03: `ring.digMsMax` 4 halves the frames over 20 ms under a 60 fps limiter (dig bursts
+  of first meshes in fresh mud) at the same rut lag. Tried and dropped the same day: a governor
+  counting late frames under a cap (budget fell to its floor, late frames stayed, near rut lag max
+  1.5 -> 6 s). Still left under a cap: ~4 % of frames 18-20 ms (mod off ~2 %), sector uploads.
 - Overlay engine light: checked at one sun angle on gridmap_v2 only (looks as before, relief a
   bit crisper); wet glint / sheen against the sun not checked yet.
 - Region mode on big maps (> 8 x 8 km) now keeps decal roads on (map limit removed): not tested
