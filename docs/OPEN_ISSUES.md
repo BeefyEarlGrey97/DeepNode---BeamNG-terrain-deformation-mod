@@ -3,6 +3,19 @@
 Each item lists what was measured and what has already been tried, so nobody repeats a dead end.
 Engine facts behind them: [ENGINE_FINDINGS.md](ENGINE_FINDINGS.md).
 
+## 0a. BeamNG 0.41 (2026-12-15)
+Fixed: freezes, square patches, stuck wheels on packed snow (CHANGELOG). Still open:
+- 10-18 % of frames over 20 ms while digging on snowy_mountain (mod off: almost none). Each
+  terrain update costs ~15 ms there (4096 x 4096), so floors follow the ruts up to 2 s late.
+- The start terrain pass still takes ~6.5 s on this map (8.2 M soft vertices).
+- Vanilla physics mode, the coarse grid and maps over 8 km still update real boxes: draped roads can
+  freeze the game there (not tested).
+- Small spikes in rut walls at tile edges (every 5 m), seen on snow; also with stamp.bermSmooth 0.
+- gridmap_v2's mud is drawn flatter than the native terrain (same in 0.9.0, correlation 0.85).
+- Exotic: "native helper call failed: vertex count differs from the buffer" for some uploads on 0.41;
+  they fall back to the normal upload.
+- tests/gui_tabs_test.lua fails at gui.lua:177 (before this change too).
+
 ## 0. Game update 2026-11-21 slowed the mod's Lua 2x (engine LuaJIT regression, open)
 Since the 11-21 BeamNG update every Lua loop over ffi arrays runs uncompiled (docs/ENGINE_FINDINGS.md):
 8 Percherons on gridmap_v2 dropped from 39 to ~29 fps with the same code and settings. Not a mod bug.

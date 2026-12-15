@@ -879,6 +879,7 @@ the overlap keeps its ruts, tiles outside it are dropped and their terrain resto
 | `materials.roughness` | -1 | 0..1 fixed patch roughness; -1 uses the terrain's roughness map (spinMud) |
 | `materials.baseSizeFrom` | "layer" | "layer": base UVs span the layer's baseColorBaseTexSize, detail-only layers tile their detail texture (spinMud); "terrain": base UVs span the whole terrain |
 | `materials.defaultDetailStrength` | 0.5 | Detail strength when the layer gives none |
+| `materials.viewDistance` | 10 | Distance (m) at which the mud takes the terrain's macro and detail strengths (the terrain fades them with distance, a mesh material cannot) |
 | `materials.defaultNormalDetailStrength` | 0.8 | Detail normal strength when the layer gives none |
 | `materials.fallbackTexSize` | 4 | Metres per repeat of the fallback material |
 | `reset.idleSeconds` | 60 | Release a rut chunk (tile outside every vehicle's active ring) nobody has dug or driven near for this many seconds (game time); its ruts go back to the untouched surface. 0 = off. GUI slider too |

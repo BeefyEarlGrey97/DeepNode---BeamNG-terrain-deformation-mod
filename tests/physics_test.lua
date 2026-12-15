@@ -72,6 +72,36 @@ do
   expect(math.abs(l - (-0.325 - 0.03 + 0.65)) < 1e-6, 'bellySupport off: floor follows the drawn dent')
 end
 
+-- BeamNG 0.41 redraws the whole terrain on every updateGrid, whatever its box, and a real box
+-- near a draped decal road freezes the game: far box only, rut vertices low during the call,
+-- at their floor after it (vehicle physics reads the heights later)
+do
+  local hgt, calls, during = { [5 * 64 + 5] = 1.0, [6 * 64 + 6] = 1.0 }, {}, nil
+  local tb = {
+    setHeightGrid = function(_, x, y, z) hgt[y * 64 + x] = z end,
+    updateGrid = function(_, a, b) calls[#calls + 1] = { a.x, a.y, b.x, b.y }; during = { hgt[5 * 64 + 5], hgt[6 * 64 + 6] } end,
+  }
+  vec3 = function(x, y, z) return { x = x, y = y, z = z } end
+  beamng_versionb = '0.41.0.0'
+  local ph41 = dofile('lua/ge/extensions/deepnode/physics.lua')
+  main.ter = { size = 64, sq = 1, ox = 0, oy = 0, clampRaw = 0, tb = tb }
+  local pr = main.private
+  pr.lowDrawn = { [5 * 64 + 5] = true }
+  pr.sinkFind = function(idx) return idx == 5 * 64 + 5 and 1 or nil end
+  pr.sinkBase, pr.sinkLift = { [1] = 0.4 }, { [1] = 0.5 }
+  ph41.start(main, {})
+  expect(not ph41.lowDrawCluster(5, 5), '0.41: no low-drawn zone near grass')
+  ph41.redraw(3, 3, 8, 8)
+  expect(#calls == 1 and calls[1][1] > 50, '0.41: one far update box')
+  expect(during and math.abs(during[1] - 0.4) < 1e-6 and during[2] == 1.0, '0.41: only the rut vertex is drawn low')
+  expect(math.abs(hgt[5 * 64 + 5] - 0.9) < 1e-6, '0.41: the rut vertex has its physics floor back after the update')
+  beamng_versionb = '0.40.6.0'
+  local ph40 = dofile('lua/ge/extensions/deepnode/physics.lua')
+  ph40.start(main, {})
+  ph40.redraw(3, 3, 8, 8)
+  expect(calls[2][1] == 3 and calls[2][4] == 8, '0.40: the real box is updated')
+end
+
 ph.stop()
 expect(math.abs(G.defaultDepth - 0.05) < 1e-6 and math.abs(G.staticFrictionCoefficient - 0.61) < 1e-6, 'stop puts GRASS back')
 os.exit(fails == 0 and 0 or 1)

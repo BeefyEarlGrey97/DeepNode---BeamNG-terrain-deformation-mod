@@ -41,6 +41,14 @@ expect(#r.SNOW_DEEP.layers == 4, 'PW SNOW_DEEP holds 4 layers')
 expect(r.ICE == nil and r.ASPHALT_SNOW == nil and r.ASPHALT_SLUSH == nil, 'PW ice and snowy asphalt hidden')
 expect(r.SNOW == nil, 'PW SNOW on layer groundmodel_asphalt_broken hidden (a road layer)')
 
+-- snowy_mountain (0.41): the ploughed road is hard (vanilla SNOW_PACKED: depth 0, density 0)
+local sm = layers({ { 'mud', 'SLUSH' }, { 'ice', 'ICE' }, { 'snow', 'SNOW' }, { 'snowbank', 'SNOWBANK' }, { 'snow_packed', 'SNOW_PACKED' } })
+r = rowsByLabel(sm)
+expect(r.SNOW and r.SNOW.default and r.SNOWBANK and r.SNOWBANK.default, 'SM SNOW and SNOWBANK ticked')
+expect(r.SNOW_PACKED == nil, 'SM SNOW_PACKED hidden (hard road)')
+mat.apply(sm, nil)
+expect(not sm[4].soft and sm[2].soft and sm[3].soft, 'SM packed road hard, snow and snowbank soft')
+
 -- automation_test_track: the ice layer has ground model SNOW
 local att = layers({ { 'groundmodel_asphalt1', 'ASPHALT' }, { 'concrete', 'ASPHALT' }, { 'dirt_dusty', 'DIRT_DUSTY' },
   { 'dirt_loose', 'DIRT_LOOSE' }, { 'Sand', 'BEACHSAND' }, { 'mud', 'MUD' }, { 'grass', 'GRASS' }, { 'grass2', 'GRASS2' },

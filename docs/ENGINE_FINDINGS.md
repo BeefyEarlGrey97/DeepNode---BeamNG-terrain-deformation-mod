@@ -755,3 +755,17 @@ uploads), the >45 ms frames are dig batches plus a reload / floor write in the s
   Render, RenderShadows, physics unchanged. Liquid flow 0.37 vs 3.2 ms/frame, onMudReport 1.76 vs
   2.6-5.1 ms. The update also left `lua/common/jit/vmdef.lua` at the old version: `require('jit.v')`
   fails with "LuaJIT core/library version mismatch".
+
+## BeamNG 0.41 terrain updates (2026-12-15, build 332972, snowy_mountain)
+- `tb:updateGrid` redraws the whole terrain from the current heights, whatever its box (0.40: only the
+  box). A box in the far corner is enough to draw a change anywhere.
+- GroundCover cells and draped decal roads (`overObjects = 1`) still follow the box. A real box within
+  ~3 m of a visible draped road drapes it again: 0.2-3.3 s freeze. The far box never did.
+- The picture is taken during the call, vehicle physics reads the heights ~0.5-0.9 s later: heights set
+  low, one update, heights put back in the same call = drawn low, a parked truck does not move.
+- `setHeightGrid` ~0.1 us per vertex; `updateGrid` 12-18 ms on a 4096 x 4096 terrain, ~1 ms on gridmap_v2.
+- Terrain normals (terrain.h.hlsl): base, macro and detail are lerped (weights sum to 1) and
+  `decodeNormalBC5` takes z from the undecoded xy, which makes slopes 1.41 x steeper than an object
+  material's. Object materials: `normalMapStrength` scales the base normal.
+- Detail UV = base UV x `detailScale`: with v = 1 - y the 1 shifts the detail by the fraction of the
+  scale; use v = -y.

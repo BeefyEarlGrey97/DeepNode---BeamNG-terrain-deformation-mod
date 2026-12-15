@@ -22,6 +22,7 @@ M.HARD = {
   cobble = true, slippery = true, metal = true, wood = true, plastic = true, kickplate = true, rumble = true,
   spike = true, grid = true, frictionless = true, void = true, shock = true, test = true, leaves = true,
   branches = true, collision = true, marble = true, tarmac = true, warning = true,
+  packed = true, -- SNOW_PACKED (snowy_mountain's ploughed road): vanilla depth 0, density 0
 }
 
 local function hard(s)

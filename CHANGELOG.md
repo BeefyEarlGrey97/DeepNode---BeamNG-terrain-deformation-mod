@@ -1,5 +1,24 @@
 # Changelog
 
+## [Unreleased] — BeamNG 0.41, snowy_mountain
+
+### Fixed
+- Freezes of 0.2-3.3 s on snowy_mountain with every rut floor write: since 0.41 a terrain update
+  (`updateGrid`) whose box touches a draped decal road (1784 on this map) makes the engine drape it
+  again. On 0.41 every floor write now uses one small far box, which 0.41 draws everywhere. Percheron,
+  packed road and open snow, 14 s each: frames over 50 ms 0 in both editions (worst 44 ms). The
+  terrain pass at start went from ~24 to ~6.5 s.
+- Ruts drawn low near grass no longer worked on 0.41 (an update redraws the whole terrain): native snow
+  showed through the mud mesh as square patches. Rut vertices are now set low for the update call only.
+- Wheels stuck on the ploughed road of snowy_mountain: SNOW_PACKED was dug as 0.2 m deep snow. It is
+  hard ground now.
+- A vehicle reset before the mod had configured it raised a Lua error and the game disabled the vehicle.
+- The mod's ground looked rougher and brighter than the terrain around it: normal maps now use the
+  terrain shader's own weights (snow was 2.9 x too bumpy), macro and detail strengths are taken at
+  `materials.viewDistance` (10 m), and the macro map is no longer shifted (16 m on snowy_mountain).
+  Snow drawn fully by the mesh against the native terrain: colour within 3 of 255, shading
+  correlation 0.92 / 0.98 (mid / far view), 0.74 close up.
+
 ## [0.9.0] — 2026-12-03 — mud drag, smoother frames (Exotic: helper v10)
 
 ### Fixed
