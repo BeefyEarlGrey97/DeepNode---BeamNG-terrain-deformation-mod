@@ -674,6 +674,7 @@ local defaults = {
     -- 'terrain': base UVs span the terrain world size (old deepnode mapping).
     baseSizeFrom = 'layer',
     defaultDetailStrength = 0.5,       -- when the layer gives no baseColorDetailStrength
+    viewDistance = 10,         -- m: the terrain fades macro/detail with distance, the mud takes their strength here
     defaultNormalDetailStrength = 0.8, -- when the layer gives no normalDetailStrength
     fallbackTexSize = 4,               -- metres per repeat of the fallback material
   },
@@ -1165,7 +1166,9 @@ function M.uvOf(x, y, m)
   if not e.base then return x / e.size, y / e.size end
   local u = (x - ter.ox) / e.size
   local v = (y - ter.oy) / e.size
-  if cfg.materials.flipV then v = 1 - v end
+  -- -v, not 1 - v (same base map): the macro and detail UVs are this x size ratio, and the 1
+  -- moved them by the ratio's fraction (snowy_mountain 4096 / 120: macro map 16 m off)
+  if cfg.materials.flipV then v = -v end
   return u, v
 end
 
@@ -1241,10 +1244,6 @@ function P.mtlField(m, name)
   local ok, v = pcall(function() return m:getField(name, 0) end)
   if not ok or v == nil then return '' end
   return tostring(v)
-end
-
-function P.firstNumber(s)
-  return tonumber((tostring(s or ''):match('^%s*([%-%d%.eE]+)')))
 end
 
 function P.matchSoft(name, gm)
@@ -3362,6 +3361,13 @@ function P.lowDrawHeight(ph, gx, gy, raw, d, lift, nr)
   return nil
 end
 
+-- Terrain update over a grid box (start, stop, region shift). With the heavy floor the undug
+-- surface stays where it was, so grass and draped roads need no refresh (deepnode_physics redraw)
+function P.updateGrid(x0, y0, x1, y1)
+  local ph = P.liftOn and P.mod('physics')
+  if ph then ph.redraw(x0, y0, x1, y1) else ter.tb:updateGrid(vec3(x0, y0, 0), vec3(x1, y1, 0)) end
+end
+
 -- Lower every soft vertex of the region once, in one setHeightGrid + updateGrid pass.
 -- Heights are unsigned above the terrain origin: clamp at 0 and record the
 -- shortfall (pitfall 1). Only at mod start, never while driving.
@@ -3432,7 +3438,7 @@ function P.sinkPass()
   end
   if P.sinkCount > 0 then
     P.sinkBox = { bx0, by0, bx1, by1 }
-    tb:updateGrid(vec3(bx0, by0, 0), vec3(bx1, by1, 0))
+    P.updateGrid(bx0, by0, bx1, by1)
     if low and next(low) then
       local nLow = 0
       for idx, hz in pairs(low) do
@@ -3466,7 +3472,8 @@ function P.restoreTerrain()
     local i = P.sinkIdx[k]
     tb:setHeightGrid(i % S, floor(i / S), P.sinkRaw[k])
   end
-  if P.sinkBox then tb:updateGrid(vec3(P.sinkBox[1], P.sinkBox[2], 0), vec3(P.sinkBox[3], P.sinkBox[4], 0)) end
+  P.lowDrawn = {}
+  if P.sinkBox then P.updateGrid(P.sinkBox[1], P.sinkBox[2], P.sinkBox[3], P.sinkBox[4]) end
   log('I', logTag, sfmt('terrain restored (%d vertices)', P.sinkCount))
   P.sinkCount = 0
   sinkApplied = false
@@ -3627,7 +3634,7 @@ function P.shiftRegion(fx, fy, c)
   while p < oN do restore(p); p = p + 1 end
   P.sinkBox = P.sinkCount > 0 and { bx0, by0, bx1, by1 } or nil
   local sinkMs = t0:stopAndReset()
-  if nWrites > 0 then tb:updateGrid(vec3(wx0, wy0, 0), vec3(wx1, wy1, 0)) end
+  if nWrites > 0 then P.updateGrid(wx0, wy0, wx1, wy1) end
   -- low-drawn vertices get their floor back for physics only (as in the sink pass)
   if low and next(low) then
     for idx, hz in pairs(low) do
@@ -3974,17 +3981,35 @@ end
 -- map and one with the detail map, both at twice the terrain strength, average to the
 -- terrain's sum. The detail UVs are the base UVs times detailScale; a negative V scale
 -- undoes the base flip (else the detail, e.g. sand ripples, is mirrored).
--- Strengths are the terrain's near values (the patches are seen from close by).
+-- The terrain fades macro and detail with distance (terrain.h.hlsl calculateStrenth); an object
+-- material cannot, so the strengths are the terrain's at materials.viewDistance.
+function P.terrainStrength(s0, s1, dist, atten, d)
+  if not s1 or #dist < 4 then return s0 end
+  local function sat(a, b) return b > a and clamp((d - a) / (b - a), 0, 1) or (d > a and 1 or 0) end
+  local nf, mf, ff = sat(dist[1], dist[2]), sat(dist[2], dist[3]), sat(dist[3], dist[4])
+  local a0, a1 = 1 - (atten[1] or 0), 1 - (atten[2] or 0)
+  local n = s0 * (a0 + (1 - a0) * nf)
+  local f = s1 * (1 + (a1 - 1) * ff)
+  return n + (f - n) * mf
+end
+
 function P.terrainLayerMaps(m)
   local function tex(name) return P.texField(m, name) end
   local function num(name) return tonumber(P.mtlField(m, name)) or 0 end
   -- strengths: the terrain shader gets them packed as 0..1 (terrain.h.hlsl unpackFloat4N):
   -- huge_desert's normalDetailStrength 8 draws as 1 on the terrain, unclamped it made the
   -- mud's normals 16x and the patch looked rough and dark
+  local function nums(name)
+    local o = {}
+    for v in tostring(P.mtlField(m, name) or ''):gmatch('[-%d%.eE+]+') do o[#o + 1] = tonumber(v) end
+    return o
+  end
+  local vd = tonumber(cfg.materials.viewDistance) or 10
   local function near(name, def)
-    local v = P.firstNumber(P.mtlField(m, name))
-    if v == nil then return def end
-    return clamp(v, 0, 1)
+    local v = nums(name)
+    if not v[1] then return def end
+    local k = name:find('Macro') and 'macro' or 'detail'
+    return P.terrainStrength(clamp(v[1], 0, 1), v[2] and clamp(v[2], 0, 1), nums(k .. 'Distances'), nums(k .. 'DistAtten'), vd)
   end
   local r = {
     base = tex('baseColorBaseTex'), baseSize = num('baseColorBaseTexSize'),
@@ -4053,19 +4078,15 @@ function P.createLayerMaterials()
       local useDetail = mc.useDetail and detail ~= '' and dsize > 0
       local twoStages = useMacro and useDetail
       local k = twoStages and 2 or 1 -- strength factor: each stage carries half
-      -- Normals: the terrain lerps base -> macro (factor mF) -> detail (dF) (terrain.h.hlsl),
-      -- an object layer adds detail normals onto its base normal (defaultMat.hlsl: normal.xy
-      -- += detail.xy * strength). Weights of the lerp: base (1-mF)(1-dF), macro mF(1-dF),
-      -- detail dF. With a light base weight (huge_desert: dF 1, the detail replaces the rest)
-      -- the base normal is left out and the others carry their weights; else they are scaled
-      -- to the base's. Adding the base, macro and detail normals at full strength drew the
-      -- huge_desert sand far bumpier than the terrain.
+      -- Normals: the terrain lerps base -> macro (factor mF) -> detail (dF) (terrain.h.hlsl);
+      -- an object layer scales its base normal by normalMapStrength and adds the detail normal
+      -- (defaultMat.hlsl). Same weights: base (1-mF)(1-dF), macro mF(1-dF), detail dF. With the
+      -- base at 1 and the others scaled up to it, snowy_mountain's snow was 2.9 x too bumpy.
       local mF = (useMacro and t.nrmMacro ~= '') and (t.nrmMacroStr or 0) or 0
       local dF = (useDetail and t.nrmDetail ~= '') and nrmDStr or 0
-      local wB, wM, wD = (1 - mF) * (1 - dF), mF * (1 - dF), dF
-      local useBaseNrm = t.nrm ~= '' and mc.normalMaps ~= false and wB >= 0.25
-      local sM, sD = wM, wD
-      if useBaseNrm then sM, sD = wM / wB, wD / wB end
+      -- x 1.414: the terrain's decodeNormalBC5 takes z from the undecoded xy (0.707 when flat)
+      local sB, sM, sD = 1.414 * (1 - mF) * (1 - dF), 1.414 * mF * (1 - dF), 1.414 * dF
+      local useBaseNrm = t.nrm ~= '' and mc.normalMaps ~= false and sB > 0.01
       local F = {}
       local function add(field, value, stage) F[#F + 1] = { field, value, stage or 0 } end
       local baseMap = base ~= '' and (uvBase and P.srgbCopy(base) or base) or nil
@@ -4077,7 +4098,10 @@ function P.createLayerMaterials()
         else
           add('baseColorFactor', '0.23 0.17 0.11 1', st)
         end
-        if useBaseNrm then add('normalMap', t.nrm, st) end
+        if useBaseNrm then
+          add('normalMap', t.nrm, st)
+          add('normalMapStrength', sfmt('%g', sB), st)
+        end
         local rOver = tonumber(mc.roughness) or -1
         if rOver >= 0 then
           add('roughnessFactor', sfmt('%g', rOver), st)

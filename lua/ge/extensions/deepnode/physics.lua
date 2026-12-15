@@ -41,6 +41,11 @@ local KEYS = { 'staticFrictionCoefficient', 'slidingFrictionCoefficient', 'hydro
 local KEYSET = {}
 for _, k in ipairs(KEYS) do KEYSET[k] = true end
 
+-- BeamNG 0.41 (measured 2026-12-15): every tb:updateGrid redraws the whole terrain whatever its
+-- box, and a real box within ~3 m of a visible draped decal road (overObjects) re-drapes it,
+-- 0.2-3.3 s. Grass cells and draped roads still follow the box: M.redraw uses the far one only.
+local wholeRedraw = (tonumber((tostring(rawget(_G, 'beamng_versionb') or ''):match('^%d+%.%d+'))) or 0) >= 0.41
+
 local ctx, P = nil, nil
 local saved = {}     -- ground model name -> original values
 local applied = {}   -- ground model name -> { e = engine entry, vals = heavy values }
@@ -462,7 +467,7 @@ end
 local lowZone = {}     -- cluster key -> true
 function M.lowDrawCluster(gx, gy)
   local h = heavy()
-  if not h or h.grassLowDraw == false or h.grassSplit == false then return false end
+  if wholeRedraw or not h or h.grassLowDraw == false or h.grassSplit == false then return false end
   -- every soft cluster drawn low: floor writes never redraw the terrain (lowDrawAll)
   if h.lowDrawAll then return true end
   local cs = max(2, floor(h.floorCluster or 16))
@@ -531,6 +536,30 @@ function M.physicsOnlyUpdate()
   ctx.ter.tb:updateGrid(a, b)
 end
 
+-- Terrain update after height writes in a box. On 0.41 the rut vertices (P.lowDrawn) are set
+-- low for the call and get their physics floor back right after it: the picture is taken in
+-- the call, vehicle physics reads the heights ~0.5 s later.
+-- shortcut: every rut vertex on the map each time (~0.5 us each), limit to a radius past ~50k
+function M.redraw(x0, y0, x1, y1)
+  local tb = ctx.ter.tb
+  if not wholeRedraw then tb:updateGrid(vec3(x0, y0, 0), vec3(x1, y1, 0)); return end
+  local S, clampRaw = ctx.ter.size, ctx.ter.clampRaw or 0
+  local recs = {}
+  for idx in pairs(P.lowDrawn) do
+    local k = P.sinkFind(idx)
+    if k then
+      recs[#recs + 1] = k
+      recs[#recs + 1] = idx
+      tb:setHeightGrid(idx % S, floor(idx / S), max(clampRaw, P.sinkBase[k]))
+    end
+  end
+  M.physicsOnlyUpdate()
+  for i = 1, #recs, 2 do
+    local k, idx = recs[i], recs[i + 1]
+    tb:setHeightGrid(idx % S, floor(idx / S), max(clampRaw, P.sinkBase[k] + P.sinkLift[k]))
+  end
+end
+
 -- the oldest render-waiting group that may be redrawn now (hidden, or waited grassHold s):
 -- it and the waiting clusters around it, one box
 local function pickFlush(h)
@@ -563,7 +592,7 @@ end
 
 local function terrainUpdate(tb, x0, y0, x1, y1, tm)
   local timer = hptimer and hptimer()
-  tb:updateGrid(vec3(x0, y0, 0), vec3(x1, y1, 0))
+  M.redraw(x0, y0, x1, y1)
   local ms = timer and timer:stop() or 1
   if ctx.onFloorChanged then ctx.onFloorChanged(x0, y0, x1, y1) end
   if tm and tm.recordUpload then tm.recordUpload('F', nil, ms) end
@@ -598,7 +627,7 @@ local function drawLow(tb, clampRaw)
     end
   end
   for k in pairs(newLow) do newLow[k] = nil end
-  if x0 > x1 then return end
+  if x0 > x1 or wholeRedraw then return end -- 0.41: M.redraw draws them low on every update
   -- every low-drawn vertex in the box at its low height for the redraw, then its floor back
   local saved = {}
   for gy = y0, y1 do
@@ -665,14 +694,15 @@ local function write(h)
       if gy > b[4] then b[4] = gy end
     end
   end
-  local any, alone = slow, nil
-  if slow then
+  local joint = slow or wholeRedraw -- every cluster in one update
+  local any, alone = joint, nil
+  if joint then
     for key in pairs(cl) do take[key] = lowZone[key] and 3 or true; clusterT[key] = clock end
   end
   local split = h.grassSplit ~= false
   local grassAny = false
   local ux0, uy0, ux1, uy1 = huge, huge, -huge, -huge
-  for key, b in pairs(slow and {} or cl) do
+  for key, b in pairs(joint and {} or cl) do
     if lowZone[key] or h.lowDrawRuts then
       -- drawn low since the start: physics only, nothing to redraw
       take[key] = 3
