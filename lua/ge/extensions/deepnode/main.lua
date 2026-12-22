@@ -218,7 +218,7 @@ local defaults = {
     mergePlain = true,
     -- tiles being dug drawn by the graphics card from a height map (deepnode_gpuTiles)
     -- instead of a mesh upload per change; falls back to the uploads where it cannot run
-    gpu = false,
+    gpu = true,
   },
   ring = {
     -- Tiles are active (full detail, can be dug) where they come within boxMargin of a
@@ -4305,14 +4305,15 @@ end
 
 function P.startGpu()
   local g, tm = P.mod('gpuTiles'), P.mod('tileMesh')
-  P.gpu = nil
+  P.gpu, P.gpuWhy = nil, nil -- gpuWhy: why the mesh uploads are used instead (GUI)
   if not (g and cfg.tiles.gpu) then return false end
   local L = {}
   for e, l in pairs(layers) do
     if l.soft then
       local ok, q = pcall(P.gpuLayer, l)
       if not ok or not q then
-        log('W', logTag, 'GPU ruts off: ground layer ' .. tostring(l.name) .. ' not supported ' .. (ok and '' or tostring(q)))
+        P.gpuWhy = 'ground layer ' .. tostring(l.name) .. ' not supported'
+        log('W', logTag, 'GPU ruts off: ' .. P.gpuWhy .. (ok and '' or ' ' .. tostring(q)))
         return false
       end
       L[#L + 1] = { e = e, map = q }
@@ -4329,7 +4330,8 @@ function P.startGpu()
     P.gpu = g
     if P.mod('overlay') then P.mod('overlay').setNormals('#deepnode_gpuNrm') end
   else
-    log('W', logTag, 'GPU ruts off, using mesh uploads: ' .. tostring(ran and why or on))
+    P.gpuWhy = tostring(ran and why or on)
+    log('W', logTag, 'GPU ruts off, using mesh uploads: ' .. P.gpuWhy)
     pcall(g.stop, true)
   end
   return P.gpu ~= nil
@@ -8376,7 +8378,8 @@ function P.onUpdate(dtReal, dtSim, dtRaw)
   if P.gpu then
     P.gpu.update()
     if P.gpu.lost then
-      log('W', logTag, 'GPU ruts off, using mesh uploads: ' .. tostring(P.gpu.lost))
+      P.gpuWhy = tostring(P.gpu.lost)
+      log('W', logTag, 'GPU ruts off, using mesh uploads: ' .. P.gpuWhy)
       P.stopGpu(true)
       for _, t in pairs(P.act) do if t.rutted then t.dirty = true end end
     end

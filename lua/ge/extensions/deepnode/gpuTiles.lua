@@ -1,4 +1,4 @@
--- DeepNode GPU ruts (tiles.gpu, off by default): the tiles being dug are drawn by one flat grid
+-- DeepNode GPU ruts (tiles.gpu, on by default): the tiles being dug are drawn by one flat grid
 -- mesh per tile whose vertices the graphics card moves, instead of a mesh upload (createMesh)
 -- per visible change. Lua sends only the changed heights, as shader constants:
 --   #deepnode_gpuMap   height atlas (gpuMapC.cs.hlsl, compute pass before the lights)
@@ -26,7 +26,7 @@ local MAX_MM = 8191   -- tallest height above the base (13 bits, gpuCommon.h.hls
 
 local main = nil
 local st = nil        -- running state, nil = off
-M.slotPath = DIR .. 'gpuSlot.hlsl' -- development: a new file name per edit (the slot caches by path)
+M.slotPath = DIR .. 'gpuSlot.hlsl' -- tests put another file here
 
 local function find(n) return scenetree and scenetree.findObject(n) or nil end
 local function kill(n) local o = find(n); if o then o:delete() end end
@@ -38,14 +38,17 @@ function M.stats() return st and st.stats or nil end
 -------------------------------------------------------------------------------
 -- engine objects
 -------------------------------------------------------------------------------
-local function rev(path)
+local function stat(path)
   local s = FS and FS.stat and FS:stat('/' .. path)
   return s and floor(((tonumber(s.modtime) or 0) + (tonumber(s.filesize) or 0)) % 1000000) or 0
 end
+-- Goes into the shader's defines: the engine keeps compiled shaders on disk
+-- (temp/shaders/shaders.d3d12.db) by path + defines and does not look at the source again.
+local function rev(path) return (stat(path) + stat(DIR .. 'gpuCommon.h.hlsl')) % 1000000 end
 
 -- a new object per source revision, as in overlay.lua (the engine keeps compiled shaders)
 local function shader(file, compute)
-  local name = sfmt('%s_%s_%d', FX, file:match('^%w+'), (rev(DIR .. file) + rev(DIR .. 'gpuCommon.h.hlsl')) % 1000000)
+  local name = sfmt('%s_%s_%d', FX, file:match('^%w+'), rev(DIR .. file))
   local s = find(name)
   made[name] = true
   if s then return name end
@@ -477,7 +480,7 @@ function M.start(c, helpers)
     ps = createObject('ShaderData')
     ps.DXVertexShaderFile, ps.DXPixelShaderFile = M.slotPath, M.slotPath
     ps.pixVersion = 6
-    ps:setField('defines', 0, 'BNG_HLSL_MODEL=6')
+    ps:setField('defines', 0, 'BNG_HLSL_MODEL=6;DN_REV=' .. rev(M.slotPath))
     ps.canSave = false
     ps:registerObject(SLOT)
   end

@@ -3,7 +3,8 @@
 ## [Unreleased] — BeamNG 0.41, snowy_mountain, cliff
 
 ### Added
-- Experimental, off by default: `tiles.gpu` draws the tiles being dug from a height map on the graphics
+- Experimental, on by default: `tiles.gpu` (window, Run tab: **GPU ruts (experimental)**; it says why when it
+  cannot run) draws the tiles being dug from a height map on the graphics
   card instead of a mesh upload per change. gridmap_v2, 4 Percherons: 47-52 -> 63-66 fps, 1 % low 23-26 -> 46-49
   fps, ruts appear about 0.02-0.03 s after the wheel instead of 0.2 s. Same look by day; not yet the same: lamp
   light at night is smoother on these tiles, mirrors and reflections do not show them (docs/BENCHMARK.md).

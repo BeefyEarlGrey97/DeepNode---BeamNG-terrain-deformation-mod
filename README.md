@@ -21,6 +21,7 @@ learned by reading the Dynamic Scratch mod; none of its code, shaders or texture
 
 - Mud, sand and snow deformation from the level's own terrain layers; Run tab tick list picks which ground models deform
 - Tyre ruts at 0.2 m resolution with berms and slumping walls, chassis dents, dual wheels
+- Fresh ruts drawn by the graphics card instead of mesh rebuilds (experimental, on by default, Direct3D 12; GUI **GPU ruts (experimental)**): 4 trucks 47-52 -> 63-66 fps on gridmap_v2; on Vulkan the mod uses the mesh ruts
 - Ruts carved ahead of each wheel, so they appear under the tyre (front latency ~0.1 s)
 - Pre-rutted decal roads: the level's mud / sand tyre-track decals start as real ruts (up to 0.3 m in mud) with a wet floor and pooled water, on by default (GUI **Experimental pre-rutted roads**)
 - Heavy physics: customized physic for deeper ground models and a terrain rut floor affect how tyres behave (its very subtle)

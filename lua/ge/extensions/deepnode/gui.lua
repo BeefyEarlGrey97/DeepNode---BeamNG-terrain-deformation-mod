@@ -248,6 +248,7 @@ local function save(m)
   put('roads.preRut')
   put('overlay.enabled')
   put('ring.physicalVehicles')
+  put('tiles.gpu')
   m.saveGuiConfig(out)
 end
 
@@ -468,6 +469,22 @@ local function tabRun(m)
       'mud carried onto hard ground and wet glossy tyres (screen-space shaders, no mesh uploads).\n' ..
       'Prints follow the camera within 128 m.\nOff: mesh ruts only.')
   end
+  -- experimental: tiles being dug drawn by the graphics card (deepnode_gpuTiles); live. Where it
+  -- cannot run the mod uses the mesh ruts and main keeps the reason
+  local gpuOn = m.cfg.tiles.gpu == true
+  local why = gpuOn and running and m.private.gpuWhy
+  if im.Button('GPU ruts (experimental): ' .. (why and 'not available' or gpuOn and 'on' or 'off') .. '###gpuruts', im.ImVec2(-1, 0)) then
+    m.setGpuRuts(not gpuOn)
+    changed()
+  end
+  if im.IsItemHovered() then
+    im.SetTooltip('Experimental, needs Direct3D 12.\n' ..
+      'on (default): the graphics card draws fresh ruts, no mesh rebuilds: more fps with several trucks\n' ..
+      '(4 trucks 47-52 -> 63-66 fps, gridmap_v2). Switching on freezes the game for 2-3 s.\n' ..
+      'Not the same yet: lamp light at night looks smoother, mirrors do not show these ruts.\n' ..
+      'off: mesh ruts.')
+  end
+  if why then im.PushTextWrapPos(0); ctext('warn', 'Mesh ruts in use: ' .. why); im.PopTextWrapPos() end
   if check('Tyre mud', ptr['clods.enabled']) then m.setClodsEnabled(ptr['clods.enabled'][0]); changed() end
   im.SeparatorText('Physics')
   local full = im.ImVec2(-1, 0)

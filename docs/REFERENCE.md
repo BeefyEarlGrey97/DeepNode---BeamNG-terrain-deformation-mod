@@ -361,11 +361,13 @@ Bindings, category Gameplay; no default key), the "Tyre mud" checkbox in the win
     the rebuild cap without slowing your own ruts);
   * a rutted tile draws untouched terrain squares as one quad (`tiles.mergePlain`):
     about 45 % fewer vertices per upload;
-  * `tiles.gpu` (default false, experimental): tiles being dug are not uploaded at all. One flat grid
+  * `tiles.gpu` (default true, experimental): tiles being dug are not uploaded at all. One flat grid
     per tile is moved by the graphics card from a height map; Lua sends only the changed heights
     (`gpuTiles.lua`, shaders `gpu*.hlsl`). Needs Direct3D 12 and the free material shader slot; if it
     cannot start, a shader does not compile or the sun light material is replaced, the log says why
-    and every tile uses the uploads. On / off while running: `deepnode_main.setGpuRuts(true / false)`.
+    and every tile uses the uploads. On / off while running: the button **GPU ruts (experimental)**
+    on the Run tab (saved to gui.json; "not available" and the reason below it when the uploads are
+    used instead) or `deepnode_main.setGpuRuts(true / false)`.
     Known limits: lamps light these tiles by their plain surface, without the normal map (smoother
     at night); mirrors and reflections do not show them; switching on stops the game for about
     2.4 s; a new tile can appear up to 7 frames after it is first dug (no gap seen in pictures with a
@@ -484,7 +486,7 @@ Three tabs:
 
 * **Run** (everyday): status row (light, Running / Stopped / Loading terrain, fps, mod ms),
   Start/Stop, Restart, Smooth ruts, Wash tyres; Ground look (decal roads, pre-rutted roads,
-  tread prints, tyre mud); Physics (ground models, which vehicles dig); Deformable ground (one
+  tread prints, GPU ruts, tyre mud); Physics (ground models, which vehicles dig); Deformable ground (one
   tick per ground model, apply on Restart); Display (status light, screen-space shadows off,
   chunk outline).
 * **Status light**: while the window is closed or folded, a small box (top right by default)

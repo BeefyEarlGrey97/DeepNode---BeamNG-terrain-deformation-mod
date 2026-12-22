@@ -799,8 +799,10 @@ How `deepnode_gpuTiles` gets heights into a material's vertex shader and texture
 - The terrain's textures start half a heightmap square before the first height. Off by that half square the
   normal maps did not correlate with the terrain at all (0.00), right 0.84, today's mesh 0.86-0.88.
 - Terrain roughness is sampled with the normal maps' sizes, AO with the colour maps' (`terrainImpl.hlsl`).
-- A shader that does not compile is only logged: `compile() failed for '<path>'`. The slot caches its shader by file
-  name for the whole game session.
+- A shader that does not compile is only logged: `compile() failed for '<path>'`. The slot shader is cached like any
+  other, by path + `defines`, on disk (`temp/shaders/shaders.d3d12.db`), so a game restart does not help: without a
+  source revision in its `defines` an edited or updated `gpuSlot.hlsl` kept running as its first version (holes under
+  the truck, 2026-12-23).
 - An error in one GE extension's `onUpdate` stops every extension after it in that frame, the game's MCP server
   included: a repeating error leaves the game unreachable from outside until its Lua is reloaded (Ctrl+L).
 - Scene colour alpha is 1 on opaque ground, and the engine's decal roads (drawn after the opaque ground, before

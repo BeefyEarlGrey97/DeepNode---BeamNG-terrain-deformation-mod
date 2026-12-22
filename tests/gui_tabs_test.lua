@@ -14,7 +14,7 @@ local im = setmetatable({
   BeginTabBar = function() return true end,
   BeginTabItem = function(l) tab = l; drawn[l] = {}; return true end,
   EndTabItem = function() tab = nil end,
-  Button = function(l) rec(l); return false end,
+  Button = function(l) rec(l); if l:find('GPU ruts', 1, true) then GPU_LABEL = l:gsub('###.*', '') end; return PRESS ~= nil and l:find(PRESS, 1, true) == 1 end,
   Checkbox = function(l, p)
     rec(l)
     if CLICK and l:find(CLICK, 1, true) == 1 then p[0] = not p[0]; return true end
@@ -24,13 +24,16 @@ local im = setmetatable({
   SliderInt = function(l) rec(l); return false end,
   ColorEdit3 = function(l) rec(l); return false end,
   SeparatorText = function(l) rec(l) end,
+  GetItemRectMin = function() return { x = 0, y = 0 } end, GetCursorScreenPos = function() return { x = 0, y = 0 } end, GetFrameHeight = function() return 20 end,
+  GetTextLineHeight = function() return 16 end,
+  GetContentRegionAvail = function() return { x = 300, y = 300 } end,
 }, { __index = function() return function() return false end end })
 ui_imgui = im
 setExtensionUnloadMode = function() end
 log = function(_, _, msg) error(msg) end
 Engine = {}
 
-local cfg = { ring = {}, clods = { kinds = {} }, debug = {} }
+local cfg = { ring = {}, tiles = {}, clods = { kinds = {} }, debug = {} }
 extensions = {
   deepnode_main = {
     cfg = cfg, isRunning = function() return true end, debugChunks = function() return false end,
@@ -42,6 +45,8 @@ extensions = {
     end,
     setMaterialTick = function(label, on) TICKED = { label, on }; return true end,
     materialTicksPending = function() return TICKED ~= nil end,
+    setGpuRuts = function(on) cfg.tiles.gpu = on end,
+    saveGuiConfig = function(t) SAVED = t end,
   },
 }
 
@@ -67,4 +72,23 @@ CLICK = 'DIRT_LOOSE'
 gui.onUpdate(0.016)
 expect(TICKED and TICKED[1] == 'DIRT_LOOSE' and TICKED[2] == true, 'ticking DIRT_LOOSE calls setMaterialTick(DIRT_LOOSE, true)')
 CLICK = nil
+
+-- GPU ruts button: marked experimental, switches on and off, saved, says why it cannot run
+PRESS = 'GPU ruts'
+gui.onUpdate(0.016)
+expect(cfg.tiles.gpu == true, 'the button switches GPU ruts on')
+PRESS = nil
+gui.onUpdate(0.016)
+expect(GPU_LABEL == 'GPU ruts (experimental): on', 'label shows on: ' .. tostring(GPU_LABEL))
+extensions.deepnode_main.private.gpuWhy = 'needs Direct3D 12'
+gui.onUpdate(0.016)
+expect(GPU_LABEL == 'GPU ruts (experimental): not available', 'label shows a failed start: ' .. tostring(GPU_LABEL))
+local clock = os.clock
+os.clock = function() return clock() + 5 end
+gui.onUpdate(0.016)
+os.clock = clock
+expect(SAVED and SAVED.tiles and SAVED.tiles.gpu == true, 'the choice is saved')
+PRESS = 'GPU ruts'
+gui.onUpdate(0.016)
+expect(cfg.tiles.gpu == false, 'the button switches GPU ruts off')
 os.exit(fails == 0 and 0 or 1)
