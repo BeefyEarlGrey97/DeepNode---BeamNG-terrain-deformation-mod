@@ -645,3 +645,42 @@ No difference beyond the noise: the bench is CPU-bound (cpu ~10 ms vs gpu ~6 ms 
 the saved GPU work (a full-map stamp + copy per painting frame, ~64 MB of memory traffic, and
 the 32 MB temp map) does not show in fps here. The GPU timers were frozen, see ENGINE_FINDINGS.
 
+
+## 2026-12-23: GPU ruts (`tiles.gpu`) against the mesh uploads, gridmap_v2, 4 trucks
+
+4 Percherons (two in the mud pit, two in the sand pit), 30 s at up to 12.5 m/s, ruts cleared first, orbit camera
+yaw 160 / 14 degrees from above / 16 m, vsync and limiter off, 1920x1080. Run 2 of 2 each, interleaved
+(M1 G1 M2 G2, then G3 M3 G4 M4 on the final code, after the decal, first-tile and screen AO fixes).
+
+| variant | fps | 1 % low | ms mean / p95 / p99 / max | tile createMesh per s / ms per frame | all createMesh per s / ms per frame |
+|---|---|---|---|---|---|
+| current M3 | 46.8 | 23.2 | 21.4 / 41.9 / 43.1 / 43.7 | 71.7 / 1.47 | 78.7 / 1.66 |
+| current M4 | 51.7 | 25.3 | 19.3 / 38.0 / 39.6 / 40.3 | 77.6 / 1.38 | 84.6 / 1.54 |
+| GPU G3 | 62.7 | 45.7 | 16.0 / 20.4 / 21.9 / 22.7 | 2.5 / 0.05 | 10.1 / 0.19 |
+| GPU G4 | 64.5 | 47.6 | 15.5 / 19.5 / 21.0 / 22.2 | 2.5 / 0.04 | 10.2 / 0.19 |
+| current M1 | 52.3 | 26.2 | 19.1 / 36.1 / 38.2 / 38.8 | 78.0 / 1.36 | 84.9 / 1.51 |
+| current M2 | 51.6 | 25.9 | 19.4 / 36.8 / 38.6 / 39.2 | 77.4 / 1.37 | 84.2 / 1.53 |
+| GPU G1 | 65.7 | 49.1 | 15.2 / 19.1 / 20.3 / 21.2 | 2.5 / 0.04 | 10.3 / 0.19 |
+| GPU G2 | 65.9 | 48.2 | 15.2 / 18.8 / 20.7 / 21.1 | 2.4 / 0.04 | 10.2 / 0.19 |
+
+All eight: current 46.8-52.3 fps, 1 % low 23.2-26.2; GPU 62.7-65.9 fps, 1 % low 45.7-49.1. The last
+undisturbed pair (M4, G4) gives 51.7 -> 64.5 fps, 1 % low 25.3 -> 47.6. M3 is a slow outlier: file searches ran on
+the PC during G3 and M3.
+
+| ms per frame (runs 3 and 4) | current | GPU |
+|---|---|---|
+| Lua | 5.87 / 5.55 | 3.26 / 3.00 |
+| RenderShadows | 5.03 / 4.32 | 2.88 / 2.77 |
+| Render | 4.46 / 3.97 | 4.63 / 4.56 |
+| RenderReflections | 2.81 / 2.43 | 1.37 / 1.44 |
+| Pool | 0.59 / 0.56 | 0.06 / 0.03 |
+
+- Rut lag (stamp to picture), near vehicles, mean s: current 0.212 / 0.180 (max 4.730 / 4.532), GPU 0.010 / 0.009
+  (max 0.068 / 0.062). Fresh front under the wheel: 0.179 / 0.168 against 0.019 / 0.018. The GPU numbers stop at the
+  hand-over: add one frame (the ground reads the light buffer of the frame before) and up to 5 in the worst burst (622 blocks waiting, 128 go out per frame).
+- Metres driven by truck: current 46/34/122/122 and 46/34/122/121, GPU 54/36/123/122 and 52/36/122/122. The two mud trucks bog down in both;
+  they get 2-8 m further on the GPU path, reason not looked into.
+- Parked, nothing dug: GPU tiles cost 0.35-0.4 ms more Render and 0.1 ms more Lua, shadows equal. Graphics card load at a
+  fixed 60 fps 67.0 % against 65.7 % (about 0.2 ms per frame), measured before the last look fixes.
+- Both paths ran with a liquid mud / bow wave fix in the tree that was not committed at the time.
+- The gain is processor time, so a PC limited by its graphics card should gain little. None was tested.

@@ -361,6 +361,15 @@ Bindings, category Gameplay; no default key), the "Tyre mud" checkbox in the win
     the rebuild cap without slowing your own ruts);
   * a rutted tile draws untouched terrain squares as one quad (`tiles.mergePlain`):
     about 45 % fewer vertices per upload;
+  * `tiles.gpu` (default false, experimental): tiles being dug are not uploaded at all. One flat grid
+    per tile is moved by the graphics card from a height map; Lua sends only the changed heights
+    (`gpuTiles.lua`, shaders `gpu*.hlsl`). Needs Direct3D 12 and the free material shader slot; if it
+    cannot start, a shader does not compile or the sun light material is replaced, the log says why
+    and every tile uses the uploads. On / off while running: `deepnode_main.setGpuRuts(true / false)`.
+    Known limits: lamps light these tiles by their plain surface, without the normal map (smoother
+    at night); mirrors and reflections do not show them; switching on stops the game for about
+    2.4 s; a new tile can appear up to 7 frames after it is first dug (no gap seen in pictures with a
+    turning camera);
   * frozen tiles keeping their own mesh means no sector re-mesh each time a vehicle
     drives on (these re-meshes measured 10-15 ms each with 30 m sectors);
   * sectors are 20 m (`sectors.tiles` = 4), so a sector re-mesh uploads less than half

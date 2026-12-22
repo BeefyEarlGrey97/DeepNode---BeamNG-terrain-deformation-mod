@@ -216,6 +216,9 @@ local defaults = {
     cellSize = 0.2,
     -- rutted tiles draw untouched terrain squares as one quad (fewer vertices per upload)
     mergePlain = true,
+    -- tiles being dug drawn by the graphics card from a height map (deepnode_gpuTiles)
+    -- instead of a mesh upload per change; falls back to the uploads where it cannot run
+    gpu = false,
   },
   ring = {
     -- Tiles are active (full detail, can be dug) where they come within boxMargin of a
@@ -4247,6 +4250,119 @@ function P.createLayerMaterials()
   end
 end
 
+-- GPU ruts (deepnode_gpuTiles, tiles.gpu): the soft layers' terrain maps as the terrain shader
+-- reads them (sizes in heightmap squares, strengths and distances raw)
+function P.gpuLayer(L)
+  local m = L.mtl
+  local function nums(name, n, def)
+    local o = {}
+    for v in P.mtlField(m, name):gmatch('[-%d%.eE+]+') do o[#o + 1] = tonumber(v) end
+    for i = 1, n do o[i] = o[i] or def[i] end
+    return o
+  end
+  local function str(name) -- packed as 0..1 on the terrain
+    local o = nums(name, 1, { 0 })
+    return clamp(o[1], 0, 1), clamp(o[2] or o[1], 0, 1)
+  end
+  local function kind(k, def, srgb)
+    local r = { tex = {}, size = {}, def = def, srgb = srgb }
+    for i, part in ipairs({ 'Base', 'Macro', 'Detail' }) do
+      r.tex[i] = P.texField(m, k .. part .. 'Tex')
+      r.size[i] = tonumber(P.mtlField(m, k .. part .. 'TexSize')) or 0
+      if r.size[i] <= 0 then r.tex[i] = '' end
+    end
+    local a, b = str(k .. 'MacroStrength')
+    local c, d = str(k .. 'DetailStrength')
+    r.str = { a, b, c, d }
+    return r
+  end
+  local g = { color = kind('baseColor', 0, true), normal = kind('normal', 0.5), rough = kind('roughness', 0.9), ao = kind('ao', 0.5),
+    macroDist = nums('macroDistances', 4, { 0, 0, 0, 0 }), detailDist = nums('detailDistances', 4, { 0, 0, 0, 0 }),
+    tint = cfg.materials.tint or { 1, 1, 1 } }
+  -- the terrain samples roughness with the normal maps' sizes and AO with the colour maps' (terrainImpl.hlsl)
+  for i = 1, 3 do
+    if g.normal.size[i] > 0 then g.rough.size[i] = g.normal.size[i] end
+    if g.color.size[i] > 0 then g.ao.size[i] = g.color.size[i] end
+  end
+  local a, b = nums('macroDistAtten', 2, { 0, 0 }), nums('detailDistAtten', 2, { 0, 0 })
+  g.att = { a[1], a[2], b[1], b[2] }
+  if g.color.tex[1] == '' then return nil end -- old (v1) terrain material
+  -- layer means for the reflections: base + strength x (map - 0.5) x 2 of every map
+  local function mean(q, def)
+    local v = def
+    for i = 1, 3 do
+      local bmp = q.tex[i] ~= '' and M.loadBitmap(q.tex[i])
+      local _, raw = nil, nil
+      if bmp then _, raw = P.bitmapMean(bmp, 32) end
+      if raw then v = i == 1 and raw[1] or clamp(v + (raw[1] * 2 - 1) * q.str[i == 2 and 1 or 3], 0, 1) end
+    end
+    return v
+  end
+  g.meanRough, g.meanAO = mean(g.rough, 0.9), mean(g.ao, 0.5)
+  M.releaseBitmaps()
+  return g
+end
+
+function P.startGpu()
+  local g, tm = P.mod('gpuTiles'), P.mod('tileMesh')
+  P.gpu = nil
+  if not (g and cfg.tiles.gpu) then return false end
+  local L = {}
+  for e, l in pairs(layers) do
+    if l.soft then
+      local ok, q = pcall(P.gpuLayer, l)
+      if not ok or not q then
+        log('W', logTag, 'GPU ruts off: ground layer ' .. tostring(l.name) .. ' not supported ' .. (ok and '' or tostring(q)))
+        return false
+      end
+      L[#L + 1] = { e = e, map = q }
+    end
+  end
+  -- org: the terrain's textures start half a square before its first height (M.uvOf)
+  -- fewest pixels the scene is drawn in: DLSS / FSR ultra performance (1/3), else performance (1/2)
+  local ok, vm = pcall(function() return GFXDevice.getVideoMode() end)
+  local px = ok and vm and (tonumber(vm.width) or 0) * (tonumber(vm.height) or 0) or 0
+  local ran, on, why = pcall(g.start, { N = N, cps = CPS, ts = TS, cell = CELL, sq = ter.realSq, org = { ter.ox - ter.realSq * 0.5, ter.oy - ter.realSq * 0.5 }, jitter = cfg.stamp.jitterXY,
+    pixels = px / 4, layers = L },
+    { tileHeights = function(t, rule) return tm.tileHeights(t, 0, rule) end, hash01 = tm.hash01, tileGroup = tm.getGroup, deferRelease = tm.deferRelease })
+  if ran and on then
+    P.gpu = g
+    if P.mod('overlay') then P.mod('overlay').setNormals('#deepnode_gpuNrm') end
+  else
+    log('W', logTag, 'GPU ruts off, using mesh uploads: ' .. tostring(ran and why or on))
+    pcall(g.stop, true)
+  end
+  return P.gpu ~= nil
+end
+
+-- on/off while running: tiles go back to normal meshes before the GPU path stops
+function M.setGpuRuts(on)
+  cfg.tiles.gpu = on and true or false
+  if not running then return cfg.tiles.gpu end
+  if P.gpu then P.stopGpu(true) end
+  if on then P.startGpu() end
+  for _, t in pairs(P.act) do if t.rutted then t.dirty = true end end
+  return P.gpu ~= nil
+end
+
+function P.stopGpu(objectsAlive)
+  local g = P.mod('gpuTiles')
+  if not g then return end
+  local tm = P.mod('tileMesh')
+  for _, t in pairs(tiles) do
+    if objectsAlive and g.slotOf(t.obj) then
+      local o = t.obj
+      t.obj, t.geoN = nil, nil
+      tm.present(t, tm.buildTile(t, P.borderRule(t, false), true))
+      g.release(o)
+    end
+  end
+  P.gpu = nil
+  if P.mod('overlay') then P.mod('overlay').setNormals(nil) end
+  tm.dropDeferred(g.slotOf) -- g.stop deletes them
+  g.stop(objectsAlive)
+end
+
 -- Terrain colour under a point, for the tyre coat (wheelMud takes the colour of the ground
 -- it drove through). The terrain shader's colour is
 --   base + (macro * 2 - 1) * macroStrength + (detail * 2 - 1) * detailStrength
@@ -4785,6 +4901,8 @@ function P.demote(t)
     P.frozenOwnCount = P.frozenOwnCount + 1
     P.own[t.key] = t
     if fm and fm.sectorState and fm.sectorState(sk) == 'hidden' then o:setHidden(true) end
+    -- the GPU's slots are for tiles being dug: this one gets a normal mesh
+    if P.gpu and P.gpu.slotOf(o) then t.dirty = true end
     if not t.dirty then P.mod('tileMesh').dropSpare(t) end
     P.changedTiles[t.key] = true
     return
@@ -7032,6 +7150,7 @@ end
 
 function P.rebuildTiles()
   local tm = P.mod('tileMesh')
+  local gpu = P.gpu
   local n = 0
   P.decalQuiet()
   local minGap = 1 / max(1, cfg.ring.tileRebuildHz)
@@ -7112,7 +7231,9 @@ function P.rebuildTiles()
         elseif t.pendSince and not t.visSince then
           t.visSince = simTime
         end
-        if not wait and simTime - t.lastBuild >= gap or not t.built or not t.obj then
+        -- a GPU tile takes every change at once: no upload to wait for
+        t.gpu = gpu and gpu.wants(t) or nil
+        if t.gpu or not wait and simTime - t.lastBuild >= gap or not t.built or not t.obj then
           n = n + 1
           P.rebuildList[n] = t
           t.sortD = d2 or P.tileMinDist2(t.tx, t.ty, true)
@@ -7128,6 +7249,7 @@ function P.rebuildTiles()
             local target = inView and (cfg.ring.inViewTarget or 0.3) or (cfg.ring.outViewTarget or 1.5)
             t.prio = 1e5 + (since + target - simTime) * 1e3 + dc + (dug and 0 or 1e7)
           end
+          if t.gpu then t.prio = -1 end
         end
       end
     end
@@ -7167,7 +7289,9 @@ function P.rebuildTiles()
   for k = 1, n do
     local t = P.rebuildList[k]
     local dig = t.digNow and t.prio <= digR2 or deepenFast and t.seenDeepen
-    if dig then
+    if t.gpu then
+      dig = false -- no upload: outside every budget below
+    elseif dig then
       -- and at most digMsMax ms of uploads in the frame (at least one dig): six first meshes
       -- of fresh tiles made 8-11 ms upload frames that a 60 fps cap shows as stutter
       if digDone >= digMax or (digDone > 0 and tm.uploadMsThisFrame() >= digMsMax) then break end
@@ -7186,16 +7310,19 @@ function P.rebuildTiles()
       t.built = true
     elseif prebuild and P.buildTokens < reserve then
       -- keep the tokens for tiles that are being dug; this one stays dirty
-    elseif not dig and not tm.canUpload('T', t.lastVerts or 450) then
+    elseif not dig and not t.gpu and not tm.canUpload('T', t.lastVerts or 450) then
       break -- the frame's upload budget is used up: nearest first next frame
-    elseif not dig and not P.takeBuildToken() then
+    elseif not dig and not t.gpu and not P.takeBuildToken() then
       break -- over the mesh replace cap: stays dirty, nearest first next frame
     else
       local minVis = cfg.ring.minVisibleChange or 0
-      local skip = minVis > 0 and hadMesh and t.built and t.state == 'active' and not t.borderDirty
+      local skip = not t.gpu and minVis > 0 and hadMesh and t.built and t.state == 'active' and not t.borderDirty
         and not t.freshPend and not t.decalForce and P.shownChange(t) < minVis
       local meshes = nil
-      if skip then
+      local shown = t.gpu and gpu.present(t, P.borderRule(t, false))
+      if shown then
+        t.decalForce = nil
+      elseif skip then
         -- change too small to see: no upload (the mesh keeps the snapshot's heights)
         P.stats.skippedSmall = (P.stats.skippedSmall or 0) + 1
         if not dig then P.buildTokens = P.buildTokens + 1 end -- the token was not used
@@ -7207,10 +7334,11 @@ function P.rebuildTiles()
       else
         if dig then digDone = digDone + 1; P.buildTokens = max(0, P.buildTokens - 1) end
         done = done + 1
+        t.gpu = nil
         meshes = tm.buildTile(t, P.borderRule(t, false), t.decalForce)
         t.decalForce = nil
       end
-      if meshes and tm.present(t, meshes) then
+      if shown or meshes and tm.present(t, meshes) then
         if minVis > 0 and t.obj then P.snapshotShown(t) end
         -- rut lag readout: visible changes only, from when they were made (or came out
         -- from under the vehicle)
@@ -7805,7 +7933,7 @@ end
 -- lifecycle
 -------------------------------------------------------------------------------
 function P.loadSubModules()
-  for _, n in ipairs({ 'materials', 'tileMesh', 'farMesh', 'wheelMud', 'physics', 'decals', 'roadCopy', 'overlay', 'preRut', 'gui' }) do
+  for _, n in ipairs({ 'materials', 'tileMesh', 'farMesh', 'wheelMud', 'physics', 'decals', 'roadCopy', 'overlay', 'preRut', 'gpuTiles', 'gui' }) do
     local name = 'deepnode_' .. n
     if extensions and not extensions[name] then
       extensions.load(name)
@@ -7881,6 +8009,7 @@ function P.start()
   P.createFallbackMaterial()
   P.createLayerMaterials()
   P.initGroundColors()
+  P.startGpu()
   local wm, fm = P.mod('wheelMud'), P.mod('farMesh')
   if wm then wm.start(M) end
   P.stats.materialsMs = t0:stopAndReset()
@@ -7997,11 +8126,14 @@ function P.stop(objectsAlive)
   local rcp = P.mod('roadCopy')
   if rcp then rcp.stop() end
   local ov = P.mod('overlay')
-  if ov then ov.stop(objectsAlive) end
+  if ov then ov.stop(objectsAlive); ov.setNormals(nil) end
   -- decal roads hidden while off are shown again
   if objectsAlive ~= false then P.coverRoads(false) else P.roadsHidden = {} end
   P.liftOn, P.supOn = false, false
   P.floorTiles = {}
+  P.gpu = nil
+  local gt = P.mod('gpuTiles')
+  if gt then gt.stop(objectsAlive) end
   for _, t in pairs(tiles) do t.obj = nil end
   -- the preload mesh lives in the object group: delete it before the group goes
   if objectsAlive and P.preloadObj then P.preloadObj:delete() end
@@ -8241,6 +8373,14 @@ function P.onUpdate(dtReal, dtSim, dtRaw)
   P.timed('relax', P.relaxTiles, dt)
   P.updateMudBounds(dtReal)
   P.timed('tiles', P.rebuildTiles)
+  if P.gpu then
+    P.gpu.update()
+    if P.gpu.lost then
+      log('W', logTag, 'GPU ruts off, using mesh uploads: ' .. tostring(P.gpu.lost))
+      P.stopGpu(true)
+      for _, t in pairs(P.act) do if t.rutted then t.dirty = true end end
+    end
+  end
   P.timed('stream', P.streamTiles)
   if fm then P.timed('sectors', fm.update, dtReal or dt, camx, camy, P.vehCenters) end
   tclear(P.changedTiles)

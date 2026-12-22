@@ -105,6 +105,7 @@
     "targetSize": 5,
     "cellSize": 0.2,
     "mergePlain": true,
+    "gpu": false,
     "terrainFirstLift": 0.006
   },
   "ring": {

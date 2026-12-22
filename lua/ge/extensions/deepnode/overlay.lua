@@ -207,13 +207,29 @@ local function makeStateBlock(name, samplers, blend)
 end
 
 -- PostEffect with fields { {name, value} } and up to 6 texture slots (created or updated in place)
+-- G-buffer normals as the passes read them; GPU ruts (gpuTiles.lua) put in their own, with the
+-- ground's normal maps on the tiles the G-buffer holds a plain surface for
+-- (fields, not locals: this file is at Lua's limit of 200)
+M.normals, M.normalSlots = '#prepass[RT0]', {}
+function M.setNormals(target)
+  M.normals = target or '#prepass[RT0]'
+  for name, slot in pairs(M.normalSlots) do
+    local fx = find(name)
+    if fx then fx:setTexture(slot, M.normals) end
+  end
+end
+
 local function effect(name, fields, textures)
   local fx = find(name)
   local new = not fx
   if new then fx = createObject('PostEffect') end
   fx.allowReflectPass = false
   for i = 1, #fields do fx:setField(fields[i][1], 0, fields[i][2]) end
-  for i = 0, 5 do fx:setField('texture', i, textures[i + 1] or '') end
+  for i = 0, 5 do
+    local t = textures[i + 1] or ''
+    if t == '#prepass[RT0]' then t = M.normals; M.normalSlots[name] = i end
+    fx:setField('texture', i, t)
+  end
   if new then
     fx.isEnabled = false
     fx:registerObject(name)

@@ -207,6 +207,9 @@ M.acquire = acquire
 
 local function release(o)
   if not o then return end
+  -- a GPU tile's object (deepnode_gpuTiles) goes back to its slot
+  local g = extensions and extensions.deepnode_gpuTiles
+  if g and g.release(o) then return end
   o:setHidden(true)
   -- pitfall 12: never let a recycled object carry a transform into a world-space mesh
   if identity then o:setTransform(identity) end
@@ -326,6 +329,19 @@ function M.recordUpload(kind, verts, ms)
 end
 function M.uploadCosts() return costPerVert end
 
+-- take objects that are about to be deleted (gone(o) true) off the queue
+function M.dropDeferred(gone)
+  local w, n = 0, #deferred
+  for i = 1, n do
+    local o, f, ch = deferred[i], deferredFrame[i], deferredChunk[i]
+    if not gone(o) then
+      w = w + 1
+      deferred[w], deferredFrame[w], deferredChunk[w] = o, f, ch
+    end
+  end
+  for i = w + 1, n do deferred[i], deferredFrame[i], deferredChunk[i] = nil, nil, nil end
+end
+
 -- Call once at the start of every frame.
 function M.processDeferred()
   frameNo = frameNo + 1
@@ -341,12 +357,13 @@ function M.processDeferred()
   end
   -- frames a replaced mesh stays visible next to its replacement (pool.hideFrames)
   local hold = ctx and ctx.cfg.pool and ctx.cfg.pool.hideFrames or 3
-  local w = 0
-  local n = #deferred
-  for i = 1, n do
-    local o, f, ch = deferred[i], deferredFrame[i], deferredChunk[i]
+  local gpu = extensions and extensions.deepnode_gpuTiles
+  local w, n = 0, 0
+  while n < #deferred do   -- the live end: releasing a GPU tile's object queues the mesh it replaced
+    n = n + 1
+    local o, f, ch = deferred[n], deferredFrame[n], deferredChunk[n]
     if f + hold <= frameNo then
-      if ch and ch.obj and ch.obj ~= o and not ch.spare then
+      if ch and ch.obj and ch.obj ~= o and not ch.spare and not (gpu and gpu.slotOf(o)) then
         -- still in use by its chunk: keep as the spare (hidden, geometry kept)
         o:setHidden(true)
         ch.spare = o
@@ -844,14 +861,16 @@ local mk = {}   -- drawn cells of the current square (road-copy rectangles)
 -- Full-resolution cells of a tile (rutted tiles; frozen tiles inside sectors).
 -- stride > 1 (sector copy of a frozen tile): only every stride-th cell line is drawn,
 -- plus the tile edge, so a left-behind rut costs far fewer vertices.
-function M.emitTileCells(b, t, zOff, rule, stride)
+-- Drawn height of every vertex of a rutted tile (W x W grid, returned; valid until the next
+-- call): also the heights deepnode_gpuTiles sends to the graphics card.
+function M.tileHeights(t, zOff, rule)
   local main = ctx
   local N = t.N
   local W = N + 1
   ensure(W * W)
   local cell = t.cell
   local st = main.cfg.stamp
-  local jz, jxy = st.jitterZ, st.jitterXY
+  local jz = st.jitterZ
   local drop = main.cfg.sectors.drop
   local gcx0, gcy0 = t.gx0 * t.cps, t.gy0 * t.cps
   local rut, track, rest, flo = t.rut, t.track, t.rest, t.floor
@@ -860,7 +879,6 @@ function M.emitTileCells(b, t, zOff, rule, stride)
   -- which lies exactly at the rest surface; everything drawn floats tfLift above it so the
   -- untouched cells of a dug square do not z-fight with the terrain under them
   local tfLift = main.terrainFirst() and (main.cfg.tiles.terrainFirstLift or 0.006) or 0
-  local flush = t.anyFlush and t.sqFlush or nil
 
   -- torn berm crests (render only, the physics floor follows the rut codes): a berm
   -- vertex moves by its berm height x stamp.bermCrumble x a skewed clump noise (smooth
@@ -917,6 +935,19 @@ function M.emitTileCells(b, t, zOff, rule, stride)
       zbuf[idx] = z + zOff + tfLift
     end
   end
+  return zbuf
+end
+
+function M.emitTileCells(b, t, zOff, rule, stride)
+  local main = ctx
+  local N = t.N
+  local W = N + 1
+  M.tileHeights(t, zOff, rule)
+  local cell = t.cell
+  local jxy = main.cfg.stamp.jitterXY
+  local gcx0, gcy0 = t.gx0 * t.cps, t.gy0 * t.cps
+  local rut, track = t.rut, t.track
+  local flush = t.anyFlush and t.sqFlush or nil
 
   local x0, y0 = t.x0, t.y0
   local cps, ts = t.cps, t.ts

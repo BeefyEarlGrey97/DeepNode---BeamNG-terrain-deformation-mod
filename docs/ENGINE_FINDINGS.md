@@ -775,3 +775,46 @@ uploads), the >45 ms frames are dig batches plus a reload / floor write in the s
   opacity is multiplied by saturate(1 + (2 s - 1) x strength). A DDS whose mips are flat values makes the layer
   fade with distance per pixel. The game samples one mip sharper than texel size / pixel size (1080p, 60 deg;
   shifts 0 / 0.5 / 1 / 1.5 tried on cliff, 1 fits best).
+
+## Ground drawn from a GPU height map (2026-12-23, build 332972, D3D12, gridmap_v2, `tiles.gpu`)
+How `deepnode_gpuTiles` gets heights into a material's vertex shader and textures back onto the ground.
+- Way in: a compute post effect keeps the heights, our copy of the sun light material writes them into the
+  alpha of the FIRST light buffer, the opaque material in the `ParallaxInteriorShaderData` slot reads them in
+  its vertex shader. It is drawn in the G-buffer pass, so sun, shadow and ambient are the engine's own.
+- The G-buffer pass sees LAST frame's light buffers, the colour pass this frame's. Which of t1 / t8 holds the
+  first one is not fixed: usually swapped in the G-buffer pass (t8 = first), but the draws of tiles lit by a
+  vehicle lamp had them the other way round (same frame, codes intact). Look for a magic number in both. Reading
+  only t8 made exactly the tiles behind the tail lamps disappear.
+- The second buffer's alpha is no use: `cluster_shade.cs.hlsl` (lamps, after the sun) sets it to 0 in every
+  screen cluster with a lamp (truck lamps are enough). To the first buffer's alpha it only adds, so half-float
+  codes from 16384 up (steps of 16 and 32) swallow it. Materials with lighting 1.5 do not read that alpha.
+- The engine draws the sun material twice, once per stencil group, and sets the stencil itself. Without a stencil
+  test both draws cover every pixel, sky too: additive blending doubles light and codes, `GFXBlendOpMax` gives the
+  stock light and codes on every pixel.
+- The slot has no material textures, so post effects texture the ground between the G-buffer and the lights
+  (`AL_LightBinMgr`) and add the lit colour at `ObjTranslucentBin`. Anything that reads `#prepass[RT0]` later
+  (road and rut overlay) sees a plain surface there and needs the target with the normal maps instead.
+- A material or post effect looks a named target (`#name`) up once, when it is created: the target has to exist
+  before and stay alive.
+- The terrain's textures start half a heightmap square before the first height. Off by that half square the
+  normal maps did not correlate with the terrain at all (0.00), right 0.84, today's mesh 0.86-0.88.
+- Terrain roughness is sampled with the normal maps' sizes, AO with the colour maps' (`terrainImpl.hlsl`).
+- A shader that does not compile is only logged: `compile() failed for '<path>'`. The slot caches its shader by file
+  name for the whole game session.
+- An error in one GE extension's `onUpdate` stops every extension after it in that frame, the game's MCP server
+  included: a repeating error leaves the game unreachable from outside until its Lua is reloaded (Ctrl+L).
+- Scene colour alpha is 1 on opaque ground, and the engine's decal roads (drawn after the opaque ground, before
+  `ObjTranslucentBin`; no post effect runs between the two) blend it like colour: each leaves (1 - its opacity) of
+  it. Light added at `ObjTranslucentBin` therefore also lands on top of the decals (road edges glowed). Fix: our
+  colour pass writes 256 into alpha, the add pass multiplies with what is left (`GFXBlendDestAlpha`) and sets
+  alpha back to 1. Right for stacked decals too.
+- Render bins around it, in the order the exe lists them: `AL_LightBinMgr`, `ReflectDepthBin`, `GlowBin`, `ObjTranslucentBin`,
+  `CloudComposeBin`, `RenderBinWater`, `CloudComposePostWaterBin`, `RenderBinFoliage`, `ClusterFlareBin`,
+  `RenderBinParticle`, `RenderBinTranslucent`. Post effects of ours ran in `AL_LightBinMgr`, `ReflectDepthBin` and `ObjTranslucentBin`.
+- `#prepass[RT0]` as a post effect target writes nothing in `AL_LightBinMgr` either (G-buffer and screen AO stayed
+  the same to the last digit). So lamps and screen AO see the plain surface of our ground.
+- Screen AO (`gtao/vaGTAO.hlsl`) uses the G-buffer normal: normal maps darken it on open ground. Snow on
+  snowy_mountain: 0.867 with the normal map (mesh tiles, equal to the terrain), 0.948 with the plain surface. `gpuLitP.hlsl` `tiltAo()` works it out from the angle
+  between the two normals, per slice max(o, o / 2 + angle / pi) with o = the share already blocked: 0.866.
+- Measuring trap: a debug view drawn into `$backBuffer` moves the auto exposure. Untouched ground differed by up to
+  44 % between two pictures. Take the picture before any debug view, or divide by ground that did not change.
