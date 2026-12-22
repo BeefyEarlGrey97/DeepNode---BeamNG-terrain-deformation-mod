@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased] — BeamNG 0.41, snowy_mountain, cliff
+## [Unreleased]
+
+## [0.10.0] — 2026-12-23 — GPU ruts, BeamNG 0.41 fixes
 
 ### Added
 - Experimental, on by default: `tiles.gpu` (window, Run tab: **GPU ruts (experimental)**; it says why when it
