@@ -1,8 +1,18 @@
 # Changelog
 
-## [Unreleased] — BeamNG 0.41, snowy_mountain
+## [Unreleased] — BeamNG 0.41, snowy_mountain, cliff
 
 ### Fixed
+- Trucks bogged in sand within 2-4 m (every map, since 0.9.0): the bulldozing drag used the factors of
+  dense soil and also counted the soft layer the game's own sand already drags on. Loose sand now uses
+  local-shear factors, and a tyre plows only what stands above that layer (`stamp.kinds.<kind>.loose`,
+  `plowFree`). 8x8 Percheron, full throttle, 9 s from standstill: gridmap_v2 sand pit 3.8 -> 42.2 m
+  (mod off 53.1), cliff beach uphill 2.0 -> 5.2 m (mod off 9.9). Mud drag is unchanged.
+- The mod's ground did not match the terrain where the level fades its detail over a short distance
+  (cliff's beach: smooth close up, rippled from above). The mesh now fades the detail texture with
+  distance, per pixel, as the terrain does (uses 0.41's opacity detail map), and its textures are no
+  longer half a terrain square off. Sand drawn fully by the mesh against the native terrain, shading
+  correlation near / mid / far: cliff 0.04 / 0.05 / 0.75 -> 0.72 / 0.91 / 0.86, gridmap_v2 sand 0.89 / 0.95 / 0.94.
 - Freezes of 0.2-3.3 s on snowy_mountain with every rut floor write: since 0.41 a terrain update
   (`updateGrid`) whose box touches a draped decal road (1784 on this map) makes the engine drape it
   again. On 0.41 every floor write now uses one small far box, which 0.41 draws everywhere. Percheron,
@@ -15,7 +25,7 @@
 - A vehicle reset before the mod had configured it raised a Lua error and the game disabled the vehicle.
 - The mod's ground looked rougher and brighter than the terrain around it: normal maps now use the
   terrain shader's own weights (snow was 2.9 x too bumpy), macro and detail strengths are taken at
-  `materials.viewDistance` (10 m), and the macro map is no longer shifted (16 m on snowy_mountain).
+  `materials.viewDistance` (10 m; the detail fades since the cliff fix above), and the macro map is no longer shifted (16 m on snowy_mountain).
   Snow drawn fully by the mesh against the native terrain: colour within 3 of 255, shading
   correlation 0.92 / 0.98 (mid / far view), 0.74 close up.
 

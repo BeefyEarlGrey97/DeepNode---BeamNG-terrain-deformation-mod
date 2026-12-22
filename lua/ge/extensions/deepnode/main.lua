@@ -412,12 +412,15 @@ local defaults = {
     --    itself down to its belly, ~0.6 m with a 6x6 in clay)
     --  kc, kphi: Bekker moduli (N/m^(n+1), N/m^(n+2)) for the bearing sinkage (stamp.bearing):
     --    game-soft values, Percheron wheel (18 kN, 0.39 m wide, R 0.6) ~0.2 m in mud, ~0.1 m in sand
+    --  loose: bulldozing drag (physics.plow) with the local-shear factors of loose soil
+    --  plowFree: m of soil over the tyre bottom the ground model's own soft layer (defaultDepth)
+    --    already drags on: a tyre plows only what stands above it
     kinds = {
       mud = { bermFraction = 0.85, maxSlope = 1.0, soilN = 0.5, soften = 0.1, slipBeta = 0.2, spinDig = 0.8, spinDigMax = 0.3,
               kc = 800, kphi = 90000, c = 6000, phi = 10, gamma = 16000,
               rimDepth = 0, bermCap = 0.2, bermPeak = 0.4, bermWidthFactor = 1.0, bow = 0.45, bowLen = 0.75 },
       sand = { bermFraction = 0.5, maxSlope = 0.7, bermDepthRef = 0.1, soilN = 1.1, soften = 0, slipBeta = 1.0, spinDig = 1.4,
-               kc = 20000, kphi = 1600000, c = 1000, phi = 30, gamma = 15500,
+               kc = 20000, kphi = 1600000, c = 1000, phi = 30, gamma = 15500, loose = true, plowFree = 0.12,
                bermCap = 0.16, bermPeak = 0.35, bow = 0.4, bowLen = 0.45 },
       -- snow compacts under the tyre more than it is pushed aside (small berms), the walls
       -- of a packed rut stand steep; Bekker n for snow ~1.0-1.6 (Wong, Terramechanics);
@@ -1163,9 +1166,11 @@ function M.uvOf(x, y, m)
     end
     e = { size = P.baseSize, base = true }
   end
-  if not e.base then return x / e.size, y / e.size end
-  local u = (x - ter.ox) / e.size
-  local v = (y - ter.oy) / e.size
+  -- + half a heightmap square: the terrain's own UVs carry it (terrain.h.hlsl calculateTerrainVertexPos)
+  local h = 0.5 * ter.realSq
+  local u = (x - ter.ox + h) / e.size
+  local v = (y - ter.oy + h) / e.size
+  if not e.base then return u, v end
   -- -v, not 1 - v (same base map): the macro and detail UVs are this x size ratio, and the 1
   -- moved them by the ratio's fraction (snowy_mountain 4096 / 120: macro map 16 m off)
   if cfg.materials.flipV then v = -v end
@@ -1179,10 +1184,11 @@ function M.uvParams(m)
     if m and not P.matNames[m] then return 0, 0, cfg.materials.fallbackTexSize or 4, false end
     e = { size = P.baseSize, base = true }
   end
-  if not e.base then return 0, 0, e.size, false end
+  local ox, oy = ter.ox - 0.5 * ter.realSq, ter.oy - 0.5 * ter.realSq
+  if not e.base then return ox, oy, e.size, false end
   local flip = cfg.materials.flipV and true or false
   -- C does 1 - v: the origin one size lower makes it M.uvOf's -v
-  return ter.ox, ter.oy - (flip and e.size or 0), e.size, flip
+  return ox, oy - (flip and e.size or 0), e.size, flip
 end
 function M.bermMax() return bermMax end
 
@@ -3991,12 +3997,11 @@ end
 -- and detail tile every *TexSize metres, not flipped. An object material layer reads
 --   colour = factor * saturate(map + (detailMap * 2 - 1) * detailStrength)
 -- (shaders/common/material/shadergen/defaultMat.hlsl, blendDetail) and later layers
--- blend in by their opacity. Two layers at opacity 0.5, one with the macro as its detail
--- map and one with the detail map, both at twice the terrain strength, average to the
--- terrain's sum. The detail UVs are the base UVs times detailScale; a negative V scale
--- undoes the base flip (else the detail, e.g. sand ripples, is mirrored).
--- The terrain fades macro and detail with distance (terrain.h.hlsl calculateStrenth); an object
--- material cannot, so the strengths are the terrain's at materials.viewDistance.
+-- blend in by their opacity. Layer 0 has the macro as its detail map, layer 1 the detail map
+-- at terrain strength / opacity. The detail UVs are the base UVs times detailScale; a negative
+-- V scale undoes the base flip (else the detail, e.g. sand ripples, is mirrored).
+-- The terrain fades the detail with distance (terrain.h.hlsl calculateStrenth): layer 1's
+-- opacity follows it through P.fadeTexture. The macro (slow fade) is taken at materials.viewDistance.
 function P.terrainStrength(s0, s1, dist, atten, d)
   if not s1 or #dist < 4 then return s0 end
   local function sat(a, b) return b > a and clamp((d - a) / (b - a), 0, 1) or (d > a and 1 or 0) end
@@ -4005,6 +4010,58 @@ function P.terrainStrength(s0, s1, dist, atten, d)
   local n = s0 * (a0 + (1 - a0) * nf)
   local f = s1 * (1 + (a1 - 1) * ff)
   return n + (f - n) * mf
+end
+
+-- Distance fade as a texture: every mip level is one flat value, so the mip the GPU picks
+-- (texel size against pixel size) turns the distance into an opacity, per pixel. As the
+-- layer's opacityDetailMap (strength 1) it multiplies the opacity by 2 x its value.
+-- tile: metres per repeat; fade(d) -> 0..1. DXT1, written once per content (the name holds
+-- the values: a texture file a live material uses must never be rewritten).
+-- shortcut: mips are matched to the resolution at start and a 60 degree view, fix when upscaling shows a wrong fade
+P.FADE_SIZE = 1024
+function P.fadeLevels(tile, fade, height)
+  local lv, size, m = {}, P.FADE_SIZE, 0
+  local d0 = 2 * tile / size * height / (2 * math.tan(math.rad(30))) -- 2: the game samples one mip sharper (measured)
+  while size >= 1 do
+    lv[#lv + 1] = floor(clamp(fade(d0 * 2 ^ m), 0, 1) * 0.5 * 93 + 0.5) -- DXT1 red: 31 steps x 3
+    size, m = size / 2, m + 1
+  end
+  return lv
+end
+
+function P.fadeDDS(lv)
+  local function le(...)
+    local o = {}
+    for i, v in ipairs({ ... }) do
+      o[i] = string.char(v % 256, floor(v / 256) % 256, floor(v / 65536) % 256, floor(v / 16777216) % 256)
+    end
+    return table.concat(o)
+  end
+  local S = P.FADE_SIZE
+  local out = { 'DDS ', le(124, 0xA1007, S, S, S * S / 2, 0, #lv), string.rep('\0', 44), le(32, 4), 'DXT1', string.rep('\0', 20),
+    le(0x401008, 0, 0, 0, 0) }
+  for i, v in ipairs(lv) do
+    local r = min(floor(v / 3), 30)
+    local c0, c1 = (r + 1) * 0x841, r * 0x841 -- grey 5:6:5, c0 > c1: thirds between them
+    local idx = ({ [0] = 0x55, [1] = 0xFF, [2] = 0xAA, [3] = 0 })[v - 3 * r]
+    local block = string.char(c0 % 256, floor(c0 / 256), c1 % 256, floor(c1 / 256), idx, idx, idx, idx)
+    out[#out + 1] = string.rep(block, max(1, S / 2 ^ (i + 1)) ^ 2)
+  end
+  return table.concat(out)
+end
+
+function P.fadeTexture(tile, fade)
+  local ok, vm = pcall(function() return GFXDevice.getVideoMode() end)
+  local lv = P.fadeLevels(tile, fade, ok and vm and tonumber(vm.height) or 1080)
+  local path = '/temp/deepnode/fade_' .. table.concat(lv, '_') .. '.data.dds'
+  if not FS:fileExists(path) then
+    pcall(function() FS:directoryCreate('/temp/deepnode', true) end)
+    local f = io.open(path, 'wb')
+    if not f then return nil end
+    f:write(P.fadeDDS(lv))
+    f:close()
+  end
+  return path
 end
 
 function P.terrainLayerMaps(m)
@@ -4019,12 +4076,23 @@ function P.terrainLayerMaps(m)
     return o
   end
   local vd = tonumber(cfg.materials.viewDistance) or 10
-  local function near(name, def)
+  local function at(name, def, d)
     local v = nums(name)
     if not v[1] then return def end
     local k = name:find('Macro') and 'macro' or 'detail'
-    return P.terrainStrength(clamp(v[1], 0, 1), v[2] and clamp(v[2], 0, 1), nums(k .. 'Distances'), nums(k .. 'DistAtten'), vd)
+    return P.terrainStrength(clamp(v[1], 0, 1), v[2] and clamp(v[2], 0, 1), nums(k .. 'Distances'), nums(k .. 'DistAtten'), d)
   end
+  -- detail strengths at the distance where the detail is strongest; fade(d) = share of it at d
+  local fadeBy, peak, peakD = nil, 0, vd
+  for _, name in ipairs({ 'baseColorDetailStrength', 'normalDetailStrength' }) do
+    for i = -1, 8 do
+      local s = at(name, 0, 2 ^ i)
+      if s > peak + 1e-6 then fadeBy, peak, peakD = name, s, 2 ^ i end
+    end
+    if fadeBy then break end
+  end
+  local cut = min(250, nums('detailDistances')[4] or 250) -- terrainImpl.hlsl useMacroDetail
+  local function near(name, def) return at(name, def, name:find('Macro') and vd or peakD) end
   local r = {
     base = tex('baseColorBaseTex'), baseSize = num('baseColorBaseTexSize'),
     detail = tex('baseColorDetailTex'), detailSize = num('baseColorDetailTexSize'), detailStr = near('baseColorDetailStrength', nil),
@@ -4036,6 +4104,10 @@ function P.terrainLayerMaps(m)
     roughMacro = tex('roughnessMacroTex'), roughMacroStr = near('roughnessMacroStrength', 0),
     ao = tex('aoBaseTex'), aoDetail = tex('aoDetailTex'), aoDetailStr = near('aoDetailStrength', 0),
     aoMacro = tex('aoMacroTex'), aoMacroStr = near('aoMacroStrength', 0),
+    fade = function(d)
+      if not fadeBy then return 1 end
+      return d < cut and at(fadeBy, 0, d) / peak or 0
+    end,
   }
   return r
 end
@@ -4090,17 +4162,21 @@ function P.createLayerMaterials()
       end
       local useMacro = mc.macro ~= false and t.macro ~= '' and (t.macroSize or 0) > 0 and uvBase
       local useDetail = mc.useDetail and detail ~= '' and dsize > 0
-      local twoStages = useMacro and useDetail
-      local k = twoStages and 2 or 1 -- strength factor: each stage carries half
+      local twoStages = useDetail
       -- Normals: the terrain lerps base -> macro (factor mF) -> detail (dF) (terrain.h.hlsl);
       -- an object layer scales its base normal by normalMapStrength and adds the detail normal
-      -- (defaultMat.hlsl). Same weights: base (1-mF)(1-dF), macro mF(1-dF), detail dF. With the
-      -- base at 1 and the others scaled up to it, snowy_mountain's snow was 2.9 x too bumpy.
+      -- (defaultMat.hlsl), then lerps to the next layer. Layer 0 = base and macro, layer 1 at
+      -- opacity dF = the detail alone: the terrain's lerp (a dF outside 0.5..0.9 leaves a share
+      -- of the base normal in layer 1, the colour strengths would clip at a lower opacity).
       local mF = (useMacro and t.nrmMacro ~= '') and (t.nrmMacroStr or 0) or 0
       local dF = (useDetail and t.nrmDetail ~= '') and nrmDStr or 0
+      local op = clamp(dF, 0.5, 0.9)
+      local fadeTex = useDetail and P.fadeTexture(dsize, t.fade) or nil
+      -- strength factors: what the other layer's opacity takes away
+      local kM = useDetail and 1 / (1 - op * (fadeTex and t.fade(mc.viewDistance or 10) or 1)) or 1
+      local kD = 1 / op
       -- x 1.414: the terrain's decodeNormalBC5 takes z from the undecoded xy (0.707 when flat)
-      local sB, sM, sD = 1.414 * (1 - mF) * (1 - dF), 1.414 * mF * (1 - dF), 1.414 * dF
-      local useBaseNrm = t.nrm ~= '' and mc.normalMaps ~= false and sB > 0.01
+      local sM, sD = 1.414 * mF, 1.414 * min(1, dF * kD)
       local F = {}
       local function add(field, value, stage) F[#F + 1] = { field, value, stage or 0 } end
       local baseMap = base ~= '' and (uvBase and P.srgbCopy(base) or base) or nil
@@ -4112,7 +4188,8 @@ function P.createLayerMaterials()
         else
           add('baseColorFactor', '0.23 0.17 0.11 1', st)
         end
-        if useBaseNrm then
+        local sB = 1.414 * (1 - mF) * (st == 0 and 1 or 1 - min(1, dF * kD))
+        if t.nrm ~= '' and mc.normalMaps ~= false and sB > 0.01 then
           add('normalMap', t.nrm, st)
           add('normalMapStrength', sfmt('%g', sB), st)
         end
@@ -4125,9 +4202,10 @@ function P.createLayerMaterials()
           add('roughnessFactor', '0.8', st)
         end
         if t.ao ~= '' and mc.aoMaps ~= false then add('ambientOcclusionMap', t.ao, st) end
-        -- stage 0: macro (or the detail when there is no macro); stage 1: detail
-        local isMacro = useMacro and st == 0
-        local dm = isMacro and t.macro or (useDetail and detail or '')
+        -- stage 0: macro; stage 1: detail
+        local isMacro = st == 0
+        local k = isMacro and kM or kD
+        local dm = isMacro and (useMacro and t.macro or '') or detail
         if dm ~= '' then
           local str = isMacro and t.macroStr or dstr * (mc.detailStrength or 1)
           add('detailMap', dm, st)
@@ -4136,7 +4214,7 @@ function P.createLayerMaterials()
           local nd = isMacro and t.nrmMacro or t.nrmDetail
           if nd ~= '' and mc.normalMaps ~= false then
             add('detailNormalMap', nd, st)
-            add('detailNormalMapStrength', sfmt('%g', (isMacro and sM or sD) * k), st)
+            add('detailNormalMapStrength', sfmt('%g', isMacro and sM or sD), st)
           end
           local rd = isMacro and t.roughMacro or t.roughDetail
           if rd ~= '' and rOver < 0 and t.rough ~= '' then
@@ -4149,7 +4227,13 @@ function P.createLayerMaterials()
             add('detailAoMapStrength', sfmt('%g', (isMacro and t.aoMacroStr or t.aoDetailStr) * k), st)
           end
         end
-        if st > 0 then add('opacityFactor', '0.5', st) end
+        if st > 0 then
+          add('opacityFactor', sfmt('%g', op), st)
+          if fadeTex then
+            add('opacityDetailMap', fadeTex, st)
+            add('detailOpacityMapStrength', '1', st)
+          end
+        end
       end
       add('version', '1.5')
       add('castShadows', '0')
@@ -4992,32 +5076,37 @@ end
 -- Bulldozing resistance (physics.plow, Bekker 1960 / Wong "Theory of Ground Vehicles"):
 -- force per m of plowing face at sinkage z for soil kind K (c Pa, phi deg, gamma N/m^3).
 -- Bearing factors (Vesic): Nq = e^(pi tan phi) tan^2(45 + phi / 2), Nc = (Nq - 1) cot phi,
--- Ngamma = 2 (Nq + 1) tan phi; cached on K.
+-- Ngamma = 2 (Nq + 1) tan phi; cached on K. Loose soil (K.loose) fails in local shear
+-- (Terzaghi, Wong): 2/3 c and phi' = atan(2/3 tan phi).
 function P.plowPerWidth(K, z)
   if not (K and K.c and z > 0) then return 0 end
   if not K.plowKc then
     local ph = math.rad(max(1, K.phi or 10))
+    local kc = K.loose and 2 / 3 or 1
+    ph = math.atan(kc * math.tan(ph))
     local t, c2 = math.tan(ph), math.cos(ph) ^ 2
     local Nq = math.exp(math.pi * t) * math.tan(math.pi / 4 + ph / 2) ^ 2
-    K.plowKc = ((Nq - 1) / t - t) * c2
+    K.plowKc = kc * ((Nq - 1) / t - t) * c2
     K.plowKg = (4 * (Nq + 1) + 1) * c2 -- 2 Ngamma / tan phi + 1 with Ngamma = 2 (Nq + 1) tan phi
   end
   return 0.67 * K.c * z * K.plowKc + 0.5 * (K.gamma or 16000) * z * z * K.plowKg
 end
 
 -- Plow force magnitude (N) on a face of width b whose bottom is at zb, moving along
--- (vx, vy): the drawn mud ahead (ahead m along the motion) above zb, capped at cap N.
+-- (vx, vy): the drawn mud ahead (ahead m along the motion) above zb, without the first
+-- `free` m (kinds.*.plowFree), capped at cap N.
 -- Only the size goes to the vehicle: it applies it against its own current velocity each
 -- frame (deepnode_vehicle.setPlow). A direction from these report positions lagged and
 -- jittered with the suspension, so the drag pushed a parked car about (wiggle, 2026-12-02).
-function P.plowForce(K, x, y, zb, vx, vy, b, ahead, cap)
+function P.plowForce(K, x, y, zb, vx, vy, b, ahead, cap, free)
   local sp = sqrt(vx * vx + vy * vy)
   if sp < 0.02 then return 0 end
   local s = surfaceAt(x + vx / sp * ahead, y + vy / sp * ahead)
   if not s then return 0 end
   local z = min(s - zb, ahead * 2)
-  if not (z > 0.005) then return 0 end
-  return min(cap, (cfg.physics.plow.gain or 1) * b * P.plowPerWidth(K, z))
+  free = free or 0
+  if not (z > max(0.005, free)) then return 0 end
+  return min(cap, (cfg.physics.plow.gain or 1) * b * (P.plowPerWidth(K, z) - P.plowPerWidth(K, free)))
 end
 
 -- Mud surface or terrain height.
@@ -6516,7 +6605,8 @@ function M.onMudReport(vid, w, nodes, tris)
             local cap = (plowCfg.maxLoadShare or 0.6) * ((isFinite(load) and load > 0) and load or ref)
             -- ahead along the tyre's heading, on the side the vehicle moves to
             local along = pvx * fwx + pvy * fwy
-            local f = P.plowForce(K, px, py, pz - R, fwx * along, fwy * along, b, (plowCfg.lookAhead or 0.6) * R, cap)
+            local f = P.plowForce(K, px, py, pz - R, fwx * along, fwy * along, b, (plowCfg.lookAhead or 0.6) * R, cap,
+              K and K.plowFree)
             if f > 0 then
               plow = plow or {}
               plow[#plow + 1] = sfmt('%d,%.0f', wi, f)
