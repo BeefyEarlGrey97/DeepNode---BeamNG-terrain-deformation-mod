@@ -17,7 +17,8 @@ Fixed: freezes, square patches, stuck wheels on packed snow (CHANGELOG). Still o
   straight step at the tile edge (cliff, 2026-12-22). `reset.idleSeconds` 0 avoids it.
 - The detail fade assumes a 60 degree view and the resolution at start (not checked with upscaling).
 - An MZKT-7930 (~40 t) stalls on cliff's sand with any single mod force on: its automatic gearbox hunts, and
-  with the mod off it only creeps too. Not re-measured with the new sand drag.
+  with
+  the mod off it only creeps too (uphill, 9 s: mod off 4-6 m, old drag 0.4-0.7 m, new drag 1.7 m).
 - Exotic: "native helper call failed: vertex count differs from the buffer" for some uploads on 0.41;
   they fall back to the normal upload.
 - tests/gui_tabs_test.lua fails at gui.lua:177 (before this change too).
