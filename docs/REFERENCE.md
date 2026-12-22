@@ -879,7 +879,7 @@ the overlap keeps its ruts, tiles outside it are dropped and their terrain resto
 | `materials.roughness` | -1 | 0..1 fixed patch roughness; -1 uses the terrain's roughness map (spinMud) |
 | `materials.baseSizeFrom` | "layer" | "layer": base UVs span the layer's baseColorBaseTexSize, detail-only layers tile their detail texture (spinMud); "terrain": base UVs span the whole terrain |
 | `materials.defaultDetailStrength` | 0.5 | Detail strength when the layer gives none |
-| `materials.viewDistance` | 10 | Distance (m) at which the mud takes the terrain's macro and detail strengths (the terrain fades them with distance, a mesh material cannot) |
+| `materials.viewDistance` | 10 | Distance (m) at which the mud takes the terrain's macro strengths. The detail fades with distance like the terrain's (`P.fadeTexture`, a DDS per fade curve in `temp/deepnode/`) |
 | `materials.defaultNormalDetailStrength` | 0.8 | Detail normal strength when the layer gives none |
 | `materials.fallbackTexSize` | 4 | Metres per repeat of the fallback material |
 | `reset.idleSeconds` | 60 | Release a rut chunk (tile outside every vehicle's active ring) nobody has dug or driven near for this many seconds (game time); its ruts go back to the untouched surface. 0 = off. GUI slider too |
@@ -1061,6 +1061,10 @@ Grounded in the terramechanics papers studied on 2026-12-02 (notes in
   `phi` (deg), `gamma` (N/m^3): mud 6000 / 10 / 16000 (soft saturated clay; field clay in
   Battiato 2014: 24.4 kPa, 18 deg), sand 1000 / 30 / 15500, snow 1000 / 20 / 3000, firm
   10000 / 25 / 17000. Mud at z 0.2 m: 11.0 kN per m of width.
+- Loose soil (`stamp.kinds.<kind>.loose`, sand): local shear, 2/3 c and phi' = atan(2/3 tan phi)
+  (Kgamma 59 -> 29 at 30 deg). `plowFree` (m, sand 0.12 = the ground model's `defaultDepth`): soil over
+  the tyre bottom that the engine's soft layer already drags on, left out of the wheel plow. Before
+  (2026-12-22, cliff, 8x8 Percheron): 8 wheels at z 0.12 m gave 32 kN and the truck bogged after 2 m.
 - Mud weight (`clods.mass`): the tyre cake is mass on the tread nodes (`obj:setNodeMass` on top
   of `getOriginalNodeMass`, as vanilla fuelTank.lua): density x (tread 2 pi R b + `sideShare` x
   sidewalls) x cake thickness (`clods.thickness` covered share, + `thicknessMax` over coat

@@ -769,3 +769,9 @@ uploads), the >45 ms frames are dig batches plus a reload / floor write in the s
   material's. Object materials: `normalMapStrength` scales the base normal.
 - Detail UV = base UV x `detailScale`: with v = 1 - y the 1 shifts the detail by the fraction of the
   scale; use v = -y.
+- Terrain material UVs carry half a heightmap square: uv = (pos x size + 0.5) / size
+  (terrain.h.hlsl `calculateTerrainVertexPos`; confirmed by image correlation on cliff, 0.5 m in x and y).
+- New object material fields `opacityDetailMap` / `detailOpacityMapStrength` (per layer, detail UVs): the layer's
+  opacity is multiplied by saturate(1 + (2 s - 1) x strength). A DDS whose mips are flat values makes the layer
+  fade with distance per pixel. The game samples one mip sharper than texel size / pixel size (1080p, 60 deg;
+  shifts 0 / 0.5 / 1 / 1.5 tried on cliff, 1 fits best).

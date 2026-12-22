@@ -11,7 +11,13 @@ Fixed: freezes, square patches, stuck wheels on packed snow (CHANGELOG). Still o
 - Vanilla physics mode, the coarse grid and maps over 8 km still update real boxes: draped roads can
   freeze the game there (not tested).
 - Small spikes in rut walls at tile edges (every 5 m), seen on snow; also with stamp.bermSmooth 0.
-- gridmap_v2's mud is drawn flatter than the native terrain (same in 0.9.0, correlation 0.85).
+- gridmap_v2's mud: close to the native terrain with the decal roads hidden (0.78 / 0.93 / 0.95, 2026-12-22);
+  the relief still missing is the level's stacked decal roads, which the road shader draws flatter.
+- Idle reset (`reset.idleSeconds`) frees ruts tile by tile: beside a parked vehicle an old rut ends in a
+  straight step at the tile edge (cliff, 2026-12-22). `reset.idleSeconds` 0 avoids it.
+- The detail fade assumes a 60 degree view and the resolution at start (not checked with upscaling).
+- An MZKT-7930 (~40 t) stalls on cliff's sand with any single mod force on: its automatic gearbox hunts, and
+  with the mod off it only creeps too. Not re-measured with the new sand drag.
 - Exotic: "native helper call failed: vertex count differs from the buffer" for some uploads on 0.41;
   they fall back to the normal upload.
 - tests/gui_tabs_test.lua fails at gui.lua:177 (before this change too).
