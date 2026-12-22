@@ -72,6 +72,7 @@ Look for issues labelled `good first issue` and `help wanted`. Please follow the
 To build on DeepNode: the mod lives in `lua/` (runtime), `shaders/` (tread print post effects) and `scripts/` (game hooks); config keys are in
 [docs/REFERENCE.md](docs/REFERENCE.md), engine facts in [docs/ENGINE_FINDINGS.md](docs/ENGINE_FINDINGS.md).
 
+If you like my work, a small coffee cup is always welcome! https://ko-fi.com/O5Q12BR2G4
 ## License
 
 MIT — see [LICENSE](LICENSE).
