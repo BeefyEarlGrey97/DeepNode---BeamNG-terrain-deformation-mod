@@ -23,6 +23,16 @@ Fixed: freezes, square patches, stuck wheels on packed snow (CHANGELOG). Still o
   they fall back to the normal upload.
 - tests/gui_tabs_test.lua fails at gui.lua:177 (before this change too).
 
+## 0d. Flashing ground while digging (2026-12-25, mostly fixed)
+Fixed: see CHANGELOG. How to measure: fresh ground only (reload first: squares once drawn low stay low and
+hide the fault), log which squares go low and when a tile or sector covers them. Still open:
+- A last race (a tile changing from its sector to a GPU tile while the terrain waits to go down) showed one dark
+  1 m square for one frame in 1 of 13 GPU runs. physics.lua `covered` now starts its wait again then: the offline
+  tests pass, not measured in game.
+- 19-29 jumps of 25 mm and more are left per 5.5 s dig, where a body part drives into fresh mud.
+- No fps bench with several trucks. One truck: 0.54 ms mod Lua per frame before and after (GPU ruts).
+- The exotic edition has the same faults and does not have these fixes.
+
 ## 0. Game update 2026-11-21 slowed the mod's Lua 2x (engine LuaJIT regression, open)
 Since the 11-21 BeamNG update every Lua loop over ffi arrays runs uncompiled (docs/ENGINE_FINDINGS.md):
 8 Percherons on gridmap_v2 dropped from 39 to ~29 fps with the same code and settings. Not a mod bug.

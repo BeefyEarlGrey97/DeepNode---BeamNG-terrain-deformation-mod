@@ -358,6 +358,9 @@ function M.processDeferred()
   -- frames a replaced mesh stays visible next to its replacement (pool.hideFrames)
   local hold = ctx and ctx.cfg.pool and ctx.cfg.pool.hideFrames or 3
   local gpu = extensions and extensions.deepnode_gpuTiles
+  -- the sector mesh a new GPU tile replaces stays until that tile is drawn (two new tiles take
+  -- longer than hold: the ground was missing for a frame)
+  if gpu and gpu.waiting() then hold = math.huge end
   local w, n = 0, 0
   while n < #deferred do   -- the live end: releasing a GPU tile's object queues the mesh it replaced
     n = n + 1

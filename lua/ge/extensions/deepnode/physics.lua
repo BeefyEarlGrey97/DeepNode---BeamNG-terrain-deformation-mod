@@ -837,6 +837,39 @@ local function flushOnly(h)
   lastUpd = clock
 end
 
+-- squares round vertices to be drawn low for the first time: the meshes cover them before the
+-- terrain goes down (main P.coverFirst). cover: their box, .t = clock of the last addition
+local COVER_LEAD, COVER_MAX = 0.1, 0.4 -- s before the write is due / waited for a mesh at most
+local COVER_FRAMES = 2 -- frames until an upload is on the screen
+local cover = {}
+local function coverNew()
+  local S = ctx.ter.size
+  local x0, y0, x1, y1 = huge, huge, -huge, -huge
+  for k in pairs(newLow) do
+    local w = pending[k]
+    local idx = w and w[2] * S + w[1]
+    if w and not P.lowSoon[idx] then
+      P.lowSoon[idx] = true
+      x0, y0, x1, y1 = min(x0, w[1]), min(y0, w[2]), max(x1, w[1]), max(y1, w[2])
+    end
+  end
+  if x0 > x1 then return end
+  P.coverFirst(x0, y0, x1, y1)
+  if not cover.t then cover[1], cover[2], cover[3], cover[4] = x0, y0, x1, y1
+  else
+    cover[1], cover[2] = min(cover[1], x0), min(cover[2], y0)
+    cover[3], cover[4] = max(cover[3], x1), max(cover[4], y1)
+  end
+  cover.t, cover.n, cover.sent = clock, 0, false
+end
+local function covered()
+  if clock - cover.t > COVER_MAX then stats.coverLate = (stats.coverLate or 0) + 1; return true end
+  if not P.isCovered(cover[1], cover[2], cover[3], cover[4], cover.sent) then cover.n = 0; return false end
+  cover.sent = true
+  cover.n = cover.n + 1
+  return cover.n > COVER_FRAMES
+end
+
 function M.update(dt)
   local h = heavy()
   if not h or not ctx.ter then return end
@@ -849,12 +882,18 @@ function M.update(dt)
   end
   -- coarse terrain (main's virtual grid): no rut floor, one real vertex spans many ruts
   if (ctx.ter.K or 1) > 1 then P.floorTiles = {}; return end
-  -- collect only once the next write may go (floorGap): marked tiles wait in P.floorTiles
-  if acc >= 1 / max(0.5, h.floorHz or 5) and clock - lastUpd >= (h.floorGap or 0.6) then
+  -- collect only once the next write may go (floorGap), COVER_LEAD earlier so that the meshes
+  -- over new rut vertices are up by then; from then on nothing new until it is written
+  local since = clock - lastUpd - (h.floorGap or 0.6)
+  if acc >= 1 / max(0.5, h.floorHz or 5) and since >= -COVER_LEAD and not (cover.t and since >= 0) then
     acc = 0
     collect(h)
+    coverNew()
   end
-  if npend > 0 then write(h) elseif nWait > 0 then flushOnly(h) end
+  if cover.t and since >= 0 and covered() then cover.t = nil end
+  if npend > 0 then
+    if not cover.t then write(h) end
+  elseif nWait > 0 then flushOnly(h) end
 end
 
 -------------------------------------------------------------------------------
@@ -866,6 +905,7 @@ function M.start(main, layers)
   P = main.private
   pending, npend, acc = {}, 0, 0
   newLow = {}
+  cover = {}
   for k in pairs(stats) do stats[k] = 0 end
   layersSeen = layers
   -- grass layers are read on the first write (main lifts the groundcover after the sink pass)

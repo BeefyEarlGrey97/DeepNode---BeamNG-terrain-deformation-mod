@@ -286,6 +286,12 @@ function M.sectorState(sk)
   return sec.hidden and 'hidden' or 'shown'
 end
 
+-- an urgent rebuild is waiting or running
+function M.isBusy(sk)
+  local sec = sectors[sk]
+  return sec ~= nil and not sec.hidden and (sec.urgent or job ~= nil and job.sec == sec)
+end
+
 function M.isLoaded(sk)
   local sec = sectors[sk]
   return sec ~= nil and sec.built

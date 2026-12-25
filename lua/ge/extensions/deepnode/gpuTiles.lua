@@ -34,6 +34,13 @@ local made = {}       -- shaders, state blocks and the sampler of ours, for M.st
 
 function M.isOn() return st ~= nil end
 function M.stats() return st and st.stats or nil end
+-- a tile still hidden until its first heights are sent
+function M.waiting()
+  for _, s in ipairs(st and st.slots or {}) do if s.t and not s.shown then return true end end
+  return false
+end
+-- heights not sent to the card yet
+function M.isBusy() return st ~= nil and (st.head <= #st.queue or M.waiting()) end
 
 -------------------------------------------------------------------------------
 -- engine objects

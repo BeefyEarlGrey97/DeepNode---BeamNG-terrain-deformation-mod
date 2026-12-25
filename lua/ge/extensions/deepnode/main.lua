@@ -1122,6 +1122,7 @@ P.sinkCount = 0
 P.sinkCapacity = 0
 P.shortfall = {}
 P.lowDrawn = {} -- vertex -> true: terrain drawn at the full sink level (physics.heavy.grassLowDraw)
+P.lowSoon = {}  -- vertex -> true: about to be, the meshes cover its squares first (P.coverFirst)
 P.sinkBox = nil
 local sinkApplied = false
 -- decal roads as ruts from the start (deepnode_preRut): per-vertex offset of the rest
@@ -3291,7 +3292,7 @@ function P.vertexFlush(gx, gy)
   if d <= 0 then return true end
   if ter.K > 1 then return P.coarseLowAt(gx, gy) <= P.FLUSH_TOL end
   local idx = gy * S + gx
-  if P.shortfall[idx] or P.lowDrawn[idx] then return false end
+  if P.shortfall[idx] or P.lowDrawn[idx] or P.lowSoon[idx] then return false end
   local k = P.sinkFind(idx)
   if not k then return true end
   return P.sinkLift[k] >= d - P.FLUSH_TOL
@@ -3354,14 +3355,39 @@ function M.onFloorChanged(gx0, gy0, gx1, gy1)
           for q = 0, TS * TS - 1 do if old[q] ~= f1[q] then same = false; break end end
         end
         if not same then
-          if t.state == 'active' or t.obj then t.dirty = true end
+          if t.state == 'active' or t.obj then t.dirty = true; t.uncovered = true end
           if fm and (t.state ~= 'active' or not t.obj) then fm.markDirty(P.sectorKeyOfTile(tx, ty), true) end
         end
       elseif fm then
-        fm.markDirty(P.sectorKeyOfTile(tx, ty), false)
+        fm.markDirty(P.sectorKeyOfTile(tx, ty), P.covering)
       end
     end
   end
+end
+
+-- Terrain vertices about to be drawn low: the meshes take over the squares round them while
+-- the terrain is still up. Drawn low first, those squares were a hole into the lowered terrain
+-- until their tile or sector was rebuilt: ground patches flashed at every floor write.
+function P.coverFirst(gx0, gy0, gx1, gy1)
+  P.covering = true
+  M.onFloorChanged(gx0, gy0, gx1, gy1)
+  P.covering = false
+end
+-- true once every tile and sector in the box draws the squares asked for by P.coverFirst
+-- (sent: their heights went out before, only a tile changing hands since then counts)
+function P.isCovered(gx0, gy0, gx1, gy1, sent)
+  local fm = P.mod('farMesh')
+  for ty = floor((gy0 - 1) / TS), floor(gy1 / TS) do
+    for tx = floor((gx0 - 1) / TS), floor(gx1 / TS) do
+      local t = tiles[ty * KEY + tx]
+      if t and t.uncovered and P.tileInView(t) then return false end
+      if fm and not (t and t.obj) and fm.isBusy(P.sectorKeyOfTile(tx, ty)) then return false end
+    end
+  end
+  local gpu = P.gpu
+  if not gpu then return true end
+  if sent then return not gpu.waiting() end
+  return not gpu.isBusy()
 end
 
 -- a tile whose ruts changed: the heavy rut floor under it is redone (deepnode_physics);
@@ -3449,7 +3475,7 @@ function P.sinkPass()
   -- grass next to soft ground (physics.heavy.grassLowDraw): interior soft vertices of the
   -- clusters near grass are drawn at the full sink level and get their floor height back
   -- for physics only (far dummy box) after the update below; the mesh draws those squares
-  P.lowDrawn = {}
+  P.lowDrawn, P.lowSoon = {}, {}
   local low = (ph and ph.lowDrawCluster) and {} or nil
   local zx0, zx1, zy0, zy1 = -1, -2, -1, -2
   if zoneBox then
@@ -3523,7 +3549,7 @@ function P.restoreTerrain()
     local i = P.sinkIdx[k]
     tb:setHeightGrid(i % S, floor(i / S), P.sinkRaw[k])
   end
-  P.lowDrawn = {}
+  P.lowDrawn, P.lowSoon = {}, {}
   if P.sinkBox then P.updateGrid(P.sinkBox[1], P.sinkBox[2], P.sinkBox[3], P.sinkBox[4]) end
   log('I', logTag, sfmt('terrain restored (%d vertices)', P.sinkCount))
   P.sinkCount = 0
@@ -5510,6 +5536,7 @@ local function supVertex(gcx, gcy, z)
 end
 
 local bermGX, bermGY, bermW = {}, {}, {}
+local BODY_HOLD = 0.2 -- s a body part's height over a vertex counts after its stamp
 
 function P.distributeBerm(nB, wsum, amount)
   if nB == 0 or wsum <= 0 or amount <= 0 then return end
@@ -5519,6 +5546,10 @@ function P.distributeBerm(nB, wsum, amount)
     if t then
       local cur = decodeZ(t, idx)
       local cap = t.rest[idx] + (P.kBermCap or bermMax)
+      -- no berm inside a body standing there: piled up in it and cut out by its next stamp, the
+      -- ground under the vehicle jumped by up to 200 mm between two frames
+      local bt = t.bodyT and t.bodyT[idx]
+      if bt and simTime - bt < BODY_HOLD then cap = min(cap, t.bodyZ[idx]) end
       if cur < cap then
         local nz = min(cap, cur + k * bermW[b])
         writeVertex(bermGX[b], bermGY[b], nz, 0)
@@ -5529,6 +5560,12 @@ end
 
 -- carve one vertex towards `bottom`; returns the removed height
 local function carve(gcx, gcy, t, idx, bottom, tr, dig, digFloor, fb)
+  if P.bodyStamp then
+    -- lowest body part over the vertex in this report (distributeBerm)
+    local bt, bz = t.bodyT, t.bodyZ
+    if not bt then bt, bz = {}, {}; t.bodyT, t.bodyZ = bt, bz end
+    if bt[idx] ~= simTime or bottom < bz[idx] then bt[idx], bz[idx] = simTime, bottom end
+  end
   local rest = t.rest[idx]
   local fl = min(t.floor[idx], rest)
   -- soil memory (stamp.soil): this pass may carve down to z1 x N^e at most
@@ -6106,7 +6143,8 @@ function P.stampHull(vs, tris)
       local sz = surfaceAt(hullPX[lq], hullPY[lq])
       local prev = last[id]
       local moved = prev ~= nil and ((hullPX[lq] - prev[lq * 3 - 2]) ^ 2 + (hullPY[lq] - prev[lq * 3 - 1]) ^ 2 > 0.0025)
-      if sz and hullPZ[lq] - (st.hullSkin or 0.01) >= sz and not moved then ok = false end
+      if sz and hullPZ[lq] - (st.hullSkin or 0.01) >= sz and prev and not moved
+        and simTime - prev.t < BODY_HOLD * 0.5 then ok = false end
     end
     if ok then
       P.setStampKind(P.kindAtWorld(hullPX[1], hullPY[1]))
@@ -6292,13 +6330,16 @@ local function liqWindow(old, gx0, gy0, Gx, Gy)
   local function arr() local t = tnew(n, 0) for k = 1, n do t[k] = 0 end return t end
   local w = {
     gx0 = gx0, gy0 = gy0, Gx = Gx, Gy = Gy, kf = old and old.kf or 1, last = old and old.last or simTime,
+    acc = old and old.acc or 0, rep = old and old.rep or 0, -- s since the last step, report it followed
     h = arr(), fl = arr(), res = arr(), qx = arr(), qy = arr(), out = arr(), ok = arr(), obs = arr(), dist = arr(),
+    seen = arr(), -- surface height after the last step
   }
   if old then
     for j = max(gy0, old.gy0), min(gy0 + Gy, old.gy0 + old.Gy) - 1 do
       for i = max(gx0, old.gx0), min(gx0 + Gx, old.gx0 + old.Gx) - 1 do
         local k, ko = (j - gy0) * Gx + (i - gx0), (j - old.gy0) * old.Gx + (i - old.gx0)
         w.res[k + 1], w.qx[k + 1], w.qy[k + 1] = old.res[ko + 1], old.qx[ko + 1], old.qy[ko + 1]
+        w.seen[k + 1] = old.seen[ko + 1]
       end
     end
   end
@@ -6307,7 +6348,7 @@ end
 
 local function liqStep(w, dt, lc)
   local Gx, Gy, h, fl, res, ok, obs, dist = w.Gx, w.Gy, w.h, w.fl, w.res, w.ok, w.obs, w.dist
-  local qx, qy, out = w.qx, w.qy, w.out
+  local qx, qy, out, seen = w.qx, w.qy, w.out, w.seen
   local gx0, gy0 = w.gx0, w.gy0
   local n = Gx * Gy
   local any = false
@@ -6403,7 +6444,9 @@ local function liqStep(w, dt, lc)
       if k >= Gx and qy[k - Gx + 1] < 0 then qy[k - Gx + 1] = qy[k - Gx + 1] * s end
     end
   end
-  -- heights; a vertex is rewritten once its change passes minStep (the rest is carried)
+  -- heights; a vertex is rewritten once its change passes minStep (the rest is carried), or with
+  -- the stamp that just rewrote it: the berm of a report and the flow owed there show as one
+  -- change (held back to minStep, the flow took two reports' berm away at once: a sawtooth)
   local minStep = lc.minStep or 0.01
   local moving = false
   P.liqWriting = true
@@ -6416,13 +6459,16 @@ local function liqStep(w, dt, lc)
         if j > 0 then dh = dh + qy[k - Gx + 1] end
         dh = dh * dt
         local r = res[k + 1] + dh
-        if r > minStep or r < -minStep then
+        local z = h[k + 1] - res[k + 1]
+        if r > minStep or r < -minStep or (r > 1e-3 or r < -1e-3) and abs(z - seen[k + 1]) > 1e-4 then
           local nh = h[k + 1] + dh
           writeVertex(gx0 + i, gy0 + j, nh, 0)
           P.stats.liqWrites = (P.stats.liqWrites or 0) + 1
           local t, idx = vertexRef(gx0 + i, gy0 + j)
-          res[k + 1] = t and (nh - decodeZ(t, idx)) or 0
+          seen[k + 1] = t and decodeZ(t, idx) or nh
+          res[k + 1] = nh - seen[k + 1]
         else
+          seen[k + 1] = z
           res[k + 1] = r
         end
         if dh > 2e-4 or dh < -2e-4 then moving = true end
@@ -6444,7 +6490,8 @@ function P.liquidStep(dt)
     else
       local ext = max(abs(ty[9]), abs(ty[10])) + ty[8] + (lc.margin or 1.0)
       local b = box[ty[12]]
-      if not b then b = { huge, huge, -huge, -huge, ty[13] }; box[ty[12]] = b end
+      if not b then b = { huge, huge, -huge, -huge, ty[13], 0 }; box[ty[12]] = b end
+      b[6] = max(b[6], ty[11])
       b[1], b[2] = min(b[1], ty[1] - ext), min(b[2], ty[2] - ext)
       b[3], b[4] = max(b[3], ty[1] + ext), max(b[4], ty[2] + ext)
     end
@@ -6466,15 +6513,24 @@ function P.liquidStep(dt)
     end
     w.last, w.kf = simTime, b[5]
   end
-  -- fixed sub-steps (stable for the wave speed on a 0.2 m grid)
-  P.liqAcc = min(0.1, (P.liqAcc or 0) + dt)
+  -- A window flows right after its vehicle's report, so that the berm the report piled up and
+  -- the flow that levels it reach the screen as one change (on a clock of its own the flow took
+  -- 20-30 mm back between two reports: the mud beside a digging tyre flashed). Without reports
+  -- it runs at hz. Steps of 1 / hz at most (stable for the wave speed on a 0.2 m grid).
   local h = 1 / max(10, lc.hz or 20)
   local life = lc.life or 1.5
-  while P.liqAcc >= h do
-    P.liqAcc = P.liqAcc - h
-    for vid, w in pairs(P.liqWin) do
+  for vid, w in pairs(P.liqWin) do
+    local b = box[vid]
+    w.acc = min(0.1, w.acc + dt)
+    if simTime - w.last > life then
+      P.liqWin[vid] = nil
+    elseif b and b[6] > w.rep or w.acc >= (b and 0.1 or h) then
+      local n = ceil(w.acc / h - 1e-6)
+      local moving
+      for _ = 1, n do moving = liqStep(w, w.acc / n, lc) end
+      w.acc, w.rep = 0, b and b[6] or w.rep
       -- a window whose vehicle left flows until it settles or its life ends
-      if simTime - w.last > life or not liqStep(w, h, lc) and not box[vid] then P.liqWin[vid] = nil end
+      if not moving and not b then P.liqWin[vid] = nil end
     end
   end
 end
@@ -7449,7 +7505,7 @@ function P.rebuildTiles()
         end
         -- a GPU tile takes every change at once: no upload to wait for
         t.gpu = gpu and gpu.wants(t) or nil
-        if t.gpu or not wait and simTime - t.lastBuild >= gap or not t.built or not t.obj then
+        if t.gpu or not wait and simTime - t.lastBuild >= gap or not t.built or not t.obj or t.uncovered and inView then
           n = n + 1
           P.rebuildList[n] = t
           t.sortD = d2 or P.tileMinDist2(t.tx, t.ty, true)
@@ -7521,7 +7577,7 @@ function P.rebuildTiles()
       -- Untouched tile: its sector already draws exactly this surface.
       -- No own mesh (and no sector rebuild) until the first rut, which saves most
       -- rebuilds while driving: every mesh replace costs engine memory for good.
-      t.dirty = false
+      t.dirty, t.uncovered = false, nil
       t.stampDirty, t.liqDirty = nil, nil
       t.lastBuild = simTime
       t.built = true
@@ -7534,7 +7590,7 @@ function P.rebuildTiles()
     else
       local minVis = cfg.ring.minVisibleChange or 0
       local skip = not t.gpu and minVis > 0 and hadMesh and t.built and t.state == 'active' and not t.borderDirty
-        and not t.freshPend and not t.decalForce and P.shownChange(t) < minVis
+        and not t.freshPend and not t.decalForce and not t.uncovered and P.shownChange(t) < minVis
       local meshes = nil
       local shown = t.gpu and gpu.present(t, P.borderRule(t, false))
       if shown then
@@ -7571,6 +7627,7 @@ function P.rebuildTiles()
           if dt < 1 then P.lagEma = (P.lagEma or dt) * 0.9 + dt * 0.1 end
         end
         t.freshPend = nil
+        t.uncovered = nil
         t.pendSince = nil
         t.visSince, t.bigChange, t.borderDirty = nil, nil, nil
         if t.ndsq and t.ndsq > 0 then tclear(t.dsq); t.ndsq = 0 end
@@ -8463,7 +8520,7 @@ function M.clearRuts()
       arrFill(t.peakLo, NW * NW, 128)
       arrFill(t.peakHi, NW * NW, 128)
       if t.passN then arrFill(t.passN, NW * NW, 0); arrFill(t.z1, NW * NW, 0) end
-      t.sup = nil
+      t.sup, t.bodyT, t.bodyZ = nil, nil, nil
       t.relaxing, t.bermMaxC = false, 0
       t.rutted = false
       t.dirty = true
@@ -8592,6 +8649,7 @@ function P.onUpdate(dtReal, dtSim, dtRaw)
   end
   if P.reg and P.reg.on then P.timed('region', P.updateRegion, dtReal or dt) end
   P.timed('relax', P.relaxTiles, dt)
+  P.timed('liquid', P.liquidStep, dt) -- before the tiles go out: never a berm without its flow
   P.updateMudBounds(dtReal)
   P.timed('tiles', P.rebuildTiles)
   if P.gpu then
@@ -8616,7 +8674,6 @@ function P.onUpdate(dtReal, dtSim, dtRaw)
   if cfg.memory and (cfg.memory.gcStepKB or 0) > 0 then P.timed('gc', P.gcStep) end
 
   P.stats.lastFrameMs = frame:stop()
-  P.timed('liquid', P.liquidStep, dt)
   P.stats.maxFrameAge = P.stats.maxFrameAge + (dtReal or 0)
   if P.stats.lastFrameMs > P.stats.maxFrameMs or P.stats.maxFrameAge > 5 then
     P.stats.maxFrameMs = P.stats.lastFrameMs

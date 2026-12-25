@@ -16,7 +16,9 @@ local freed = {}
 local function mesh(name) return { name = name, setHidden = function(_, h) if h then freed[name] = (freed[name] or 0) + 1 end end, setTransform = function() end } end
 -- a GPU tile given up before its heights arrived: releasing its object queues the mesh it replaced
 local gpuObj, old = mesh('gpu'), mesh('old')
+local waiting = false
 extensions.deepnode_gpuTiles = {
+  waiting = function() return waiting end,
   slotOf = function(o) return o == gpuObj or nil end,
   release = function(o)
     if o ~= gpuObj then return false end
@@ -33,6 +35,15 @@ expect(ok, 'a mesh queued while the queue is worked off leaves no hole ' .. tost
 local each = true
 for _, n in ipairs({ 'a', 'b', 'c', 'd', 'gpu', 'old' }) do each = each and freed[n] == 1 end
 expect(each, 'every queued mesh is hidden once')
+
+-- the mesh under a new GPU tile stays on the screen until that tile is drawn
+freed, waiting = {}, true
+tm.deferRelease(mesh('g'))
+for _ = 1, 8 do tm.processDeferred() end
+expect(not freed.g, 'a replaced mesh stays while a GPU tile waits for its first heights')
+waiting = false
+tm.processDeferred()
+expect(freed.g == 1, 'and goes once the tile is drawn')
 
 -- GPU ruts switched off while a tile's object still waits in the queue: it is deleted, not touched again
 freed = {}

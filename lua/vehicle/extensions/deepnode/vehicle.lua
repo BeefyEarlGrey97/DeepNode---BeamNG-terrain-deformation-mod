@@ -626,7 +626,7 @@ local function sendReport()
         if z2 < lz then lx, ly, lz = x2, y2, z2 end
         if z3 < lz then lx, ly, lz = x3, y3, z3 end
         local rest = sample(lx, ly)
-        if rest and lz < rest and isFinite(x1 + y1 + z1 + x2 + y2 + z2 + x3 + y3 + z3) then
+        if rest and lz < rest + (REP.candidateMargin or 0.15) and isFinite(x1 + y1 + z1 + x2 + y2 + z2 + x3 + y3 + z3) then
           tparts[#tparts + 1] = sfmt('%d,%s,%s,%s,%s,%s,%s,%s,%s,%s', ti, fmtNum(x1), fmtNum(y1), fmtNum(z1),
             fmtNum(x2), fmtNum(y2), fmtNum(z2), fmtNum(x3), fmtNum(y3), fmtNum(z3))
         end

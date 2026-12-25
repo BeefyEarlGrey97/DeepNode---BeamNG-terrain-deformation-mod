@@ -100,6 +100,30 @@ do
   ph40.start(main, {})
   ph40.redraw(3, 3, 8, 8)
   expect(calls[2][1] == 3 and calls[2][4] == 8, '0.40: the real box is updated')
+  -- a fresh rut: the meshes cover the squares before the terrain is drawn low (2026-12-25)
+  beamng_versionb = '0.41.0.0'
+  local phc = dofile('lua/ge/extensions/deepnode/physics.lua')
+  local P, order, ready = main.private, {}, false
+  main.ts, main.N, main.cps, main.KEY = 5, 25, 5, 1000
+  local rut = {}
+  for i = 0, 26 * 26 - 1 do rut[i] = 128 end
+  rut[10 * 26 + 10] = 60 -- over terrain vertex 2,2
+  main.tiles = { [0] = { rut = rut, rest = setmetatable({}, { __index = function() return 0 end }) } }
+  main.decodeZ = function(tt, idx) return (tt.rut[idx] - 128) * 0.002 end
+  P.lowDrawn, P.lowSoon, P.supOn = {}, {}, false
+  P.sinkFind = function(idx) return idx == 2 * 64 + 2 and 1 or nil end
+  P.sinkLift0, P.sinkLift, P.sinkBase = { [1] = 0.6 }, { [1] = 0.6 }, { [1] = 0.4 }
+  main.cfg.physics.heavy.lowDrawRuts, main.cfg.physics.heavy.floorHz = true, 20
+  P.coverFirst = function() order[#order + 1] = 'cover' end
+  P.isCovered = function() return ready end
+  phc.start(main, {})
+  phc.redraw = function() order[#order + 1] = 'low' end
+  P.floorTiles = { [0] = { mode = 'lower', tx = 0, ty = 0 } }
+  for _ = 1, 8 do phc.update(0.016) end
+  expect(table.concat(order, ' ') == 'cover' and P.lowSoon[2 * 64 + 2], 'terrain stays up while the meshes are not there: ' .. table.concat(order, ' '))
+  ready = true
+  for _ = 1, 5 do phc.update(0.016) end
+  expect(table.concat(order, ' ') == 'cover low' and P.lowDrawn[2 * 64 + 2], 'and goes low once they are: ' .. table.concat(order, ' '))
 end
 
 ph.stop()

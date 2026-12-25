@@ -70,4 +70,47 @@ G.slipCurve = false
 expect(near(P.slipSink(0.2, 0.2), 0.1, 1e-6) and P.slipSink(0.2, 0.01) == 0, 'switch off: the old curve')
 G.slipCurve = true
 
+-- digging in a flat mud field (2 x 2 fake tiles), what one frame draws: no berm inside a body
+-- standing there, and the liquid mud steps with the report that piled the berm up
+local function up(f, name, v)
+  for i = 1, 200 do
+    local n, old = debug.getupvalue(f, i)
+    if not n then return nil end
+    if n == name then if v ~= nil then debug.setupvalue(f, i, v) end return old end
+  end
+end
+local vref = up(P.distributeBerm, 'vertexRef')
+local n, key, tiles = up(vref, 'N'), up(vref, 'KEY'), up(vref, 'tiles')
+up(P.stampBody, 'ter', { ox = 0, oy = 0, sq = 1 })
+P.softAtWorld = function() return false end
+P.kindAtWorld = function() return 'mud' end
+local cell = up(P.stampBody, 'CELL')
+for ty = 0, 1 do for tx = 0, 1 do
+  local function a(v) local r = {} for k = 0, (n + 1) ^ 2 - 1 do r[k] = v end return r end
+  tiles[ty * key + tx] = { tx = tx, ty = ty, key = ty * key + tx, x0 = tx * n * cell, y0 = ty * n * cell, state = 'active',
+    rest = a(0), floor = a(-0.5), rut = a(128), track = a(0), peakLo = a(128), peakHi = a(128), bermMaxC = 0 }
+end end
+local cx, y0 = n * cell, n * cell          -- the wheel, and a sill 0.4 m beside its hub
+local gx, gy = n + 2, n
+local function z() local t, i = vref(gx, gy) return main.decodeZ(t, i) end
+local function dig(body)
+  P.setStampKind('mud', 0.3)
+  P.stampWheel(cx, y0, 0.25, cx, y0, 0.25, 1, 0, 0, 1, 0.5, 0.3, 80)
+  if body then P.stampBody(cx + 2 * cell, y0 - 0.4, 0.05, cx + 2 * cell, y0 + 0.4, 0.05) end
+end
+dig(true)
+local bz = z()
+P.setStampKind('mud', 0.3)
+P.stampWheel(cx, y0, 0.05, cx, y0, 0.05, 1, 0, 0, 1, 0.5, 0.3, 80) -- digs 0.2 m deeper before the next body report
+expect(z() <= bz + 0.01, ('berm stays out of the body: %.0f -> %.0f mm'):format(bz * 1000, z() * 1000))
+P.liqTyres = {}
+P.liquidTyre(1, 1, cx, y0, 0.05, 1, 0, 0, 1, 0.5, 0.3, 0)
+up(P.liquidStep, 'simTime', 1)
+P.liqTyres[65][11] = 1
+P.liquidStep(1 / 60)
+local w = P.liqWin[1]
+expect(w.rep == 1 and w.acc == 0, 'the mud flows in the frame of the report, not on its own clock')
+P.liquidStep(1 / 60)
+expect(w.acc > 0, 'and waits for the next report')
+
 os.exit(fails == 0 and 0 or 1)

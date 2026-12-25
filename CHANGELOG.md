@@ -10,6 +10,17 @@
   before (mud 24.6 -> 23.8 m, sand 36.8 -> 34.5 m in 7 s); a pickup cuts 0.07 m ruts in mud instead of
   0.11 m. Numbers and formulas: docs/REFERENCE.md "Ground model".
 
+### Fixed
+- Ground patches flashed next to a fresh rut about every 0.6 s, with GPU ruts and with mesh ruts: the terrain
+  was lowered before the tiles round it covered the hole. The meshes now cover the squares first. One 11 s dig,
+  8x8 Percheron, fresh gridmap_v2 mud: 16 -> 0 flashes (GPU ruts), 13 -> 0 (mesh ruts), two runs each. The
+  terrain under a new rut goes down about 0.035 s later than before.
+- Ground missing for one frame when two tiles became GPU tiles at once: the mesh they replace stays until
+  they are drawn.
+- Mud beside digging tyres jumped up and down: the liquid mud now flows in the same frame as the report that piled
+  the mud up, and no mud is piled up inside the vehicle's body. Jumps of 15 mm and more on one tile in a 5.5 s dig:
+  155-201 -> 43-49.
+
 ## [0.10.0] — 2026-12-23 — GPU ruts, BeamNG 0.41 fixes
 
 ### Added
