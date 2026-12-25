@@ -213,7 +213,7 @@
     "jitterXY": 0.03,
     "leadTime": -1,
     "leadMin": 0.015,
-    "leadMax": 0.06,
+    "leadMax": 0.15,
     "bermCrumble": 0.9,
     "bermCrumbleMax": 0.16,
     "rutCrumble": 0.3,

@@ -447,6 +447,21 @@ local function sendWheelDefs()
   obj:queueGameEngineLua(sfmt('if deepnode_main then deepnode_main.onWheelDefs(%d,{%s}) end', vid, table.concat(parts, ',')))
 end
 
+-- tyre air pressure over ambient (Pa), -1 = the wheel has none (as gauges/customModules/tireData.lua)
+local function tyreAir(wd)
+  local pid = wd.pressureGroup and v.data.pressureGroups and v.data.pressureGroups[wd.pressureGroup]
+  local p = pid and obj:getGroupPressure(pid)
+  return p and isFinite(p) and max(0, p - obj:getEnvPressure()) or -1
+end
+
+-- m the tyre is squashed under its hub: lowest tread node above hub - R (a flattened tyre is
+-- not that much deeper in the soil). 3 % of R is the gap of the tread's node polygon
+local function tyreFlat(w, op, hz)
+  local lo = huge
+  for _, cid in ipairs(w.treadNodes) do lo = min(lo, obj:getNodePosition(cid).z) end
+  return clamp(op.z + lo - (hz - w.R) - 0.03 * w.R, 0, 0.4 * w.R)
+end
+
 -- wheel state for the reports; returns nil when not in mud
 local function wheelState(w, op, vdx, vdy)
   local wd = w.wd
@@ -557,13 +572,13 @@ local function sendReport()
       if not isFinite(load) or load <= 0 then load = wheelLoad end
       local torque = tonumber(w.wd.propulsionTorque) or 0
       if not isFinite(torque) then torque = 0 end
-      local vals = { i, hx, hy, hz, ax, ay, az, fx, fy, load, w.R, w.W, imm, slip, om, torque }
+      local vals = { i, hx, hy, hz, ax, ay, az, fx, fy, load, w.R, w.W, imm, slip, om, torque, tyreAir(w.wd), tyreFlat(w, op, hz) }
       local ok = true
       for q = 1, #vals do if not isFinite(vals[q]) then ok = false; break end end
       if ok then
-        wparts[#wparts + 1] = sfmt('%d,%s,%s,%s,%s,%s,%s,%s,%s,%.0f,%s,%s,%s,%s,%s,%.0f', i,
+        wparts[#wparts + 1] = sfmt('%d,%s,%s,%s,%s,%s,%s,%s,%s,%.0f,%s,%s,%s,%s,%s,%.0f,%.0f,%s', i,
           fmtNum(hx), fmtNum(hy), fmtNum(hz), fmtNum(ax), fmtNum(ay), fmtNum(az), fmtNum(fx), fmtNum(fy),
-          load, fmtNum(w.R), fmtNum(w.W), fmtNum(imm), fmtNum(slip), fmtNum(om), torque)
+          load, fmtNum(w.R), fmtNum(w.W), fmtNum(imm), fmtNum(slip), fmtNum(om), torque, vals[17], fmtNum(vals[18]))
       end
     end
   end
@@ -596,7 +611,8 @@ local function sendReport()
     local d = deep[k]
     nparts[#nparts + 1] = sfmt('%d,%s,%s,%s', d.cid, fmtNum(d.x), fmtNum(d.y), fmtNum(d.z))
   end
-  -- hull triangles with a corner under the undisturbed surface (same rate as the nodes)
+  -- hull triangles with a corner under the undisturbed surface or up to candidateMargin above
+  -- it, where the berms stand (same rate as the nodes)
   local tparts = {}
   if ncandNow > 0 then
     for k = 1, ncandTri do
@@ -725,28 +741,37 @@ end
 -- Slick tyres (clods.grip): GE sends a grip factor per wheel from its mud coat (packed mud
 -- fills the tread). It scales the tread nodes' jbeam friction coefficients, the way vanilla
 -- beamstate lowers them for a deflated tyre (which then owns them: skipped here).
+-- The soil's own factor (ground.grip: slip, load, tyre pressure) comes with setPlow and
+-- multiplies it.
 local grip = {}    -- [wheel list index] = factor applied (absent = jbeam values)
+local coatG = {}   -- [wheel list index] = coat factor (absent = clean)
+local soilT, soilG = {}, {} -- [wheel list index] = soil factor wanted / reached (absent = 1)
 local function applyGrip(i, f)
   local w = wheelList[i]
   if not w or w.wd.isTireDeflated then grip[i] = nil; return end
-  f = max(0.2, min(1, f))
+  f = max(0.2, min(1.5, f))
   for _, cid in ipairs(w.treadNodes or {}) do
     local n = v.data.nodes[cid]
     local fc = n and tonumber(n.frictionCoef) or 1
     local sc = n and tonumber(n.slidingFrictionCoef) or fc
     obj:setNodeFrictionSlidingCoefs(cid, fc * f, sc * f)
   end
-  grip[i] = f < 1 and f or nil
+  grip[i] = f ~= 1 and f or nil
 end
 -- flat {index, factor, ...}; nil = every wheel back to its jbeam friction
 function M.setGrip(flat)
   if type(flat) ~= 'table' then
     for i in pairs(grip) do applyGrip(i, 1) end
+    coatG, soilT, soilG = {}, {}, {}
     return
   end
   for k = 1, #flat - 1, 2 do
     local i, f = flat[k], flat[k + 1]
-    if isFinite(i) and isFinite(f) then applyGrip(floor(i), f) end
+    if isFinite(i) and isFinite(f) then
+      i = floor(i)
+      coatG[i] = f
+      applyGrip(i, f * (soilG[i] or 1))
+    end
   end
 end
 
@@ -780,7 +805,8 @@ end
 -- the vehicle's CURRENT horizontal velocity, x min(1, speed / vRef): a damper that can only
 -- take energy out. (Directions sent from GE came from report positions: they lagged and
 -- jittered with the suspension and shook a parked car, 2026-12-02.) Kept until the list is
--- 0.35 s old. wflat {index, N, ...}; nflat {cid, N, ...} or nil (no body report this
+-- 0.35 s old. wflat {index, N along, N sideways, soil grip factor, ...}: the sideways part (soil
+-- pushed aside) acts against the velocity along the axle, x the sine of the slip angle. nflat {cid, N, ...} or nil (no body report this
 -- time: the last body list stays)
 local plowW, plowN = {}, {}
 local plowWT, plowNT = -1, -1
@@ -793,20 +819,37 @@ local function readPairs(t, flat)
   end
 end
 function M.setPlow(wflat, nflat, vRef)
-  if type(wflat) == 'table' then readPairs(plowW, wflat); plowWT = 0 end
+  if type(wflat) == 'table' then
+    for k = #plowW, 1, -1 do plowW[k] = nil end
+    for i in pairs(soilT) do soilT[i] = nil end
+    for k = 1, #wflat - 3, 4 do
+      local i, f, s, g = wflat[k], wflat[k + 1], wflat[k + 2], wflat[k + 3]
+      if isFinite(i) and isFinite(f) and isFinite(s) and isFinite(g) then
+        i = floor(i)
+        soilT[i] = g
+        if f > 0 or s > 0 then
+          local n = #plowW
+          plowW[n + 1], plowW[n + 2], plowW[n + 3] = i, max(0, f), max(0, s)
+        end
+      end
+    end
+    plowWT = 0
+  end
   if type(nflat) == 'table' then readPairs(plowN, nflat); plowNT = 0 end
   if isFinite(vRef) and vRef > 0.05 then plowVRef = vRef end
 end
 
 -- probe: current plow force sizes (N, wheels / body) and mud mass (kg)
 function M.physState()
-  local fw, fb, kg = 0, 0, 0
-  if plowWT >= 0 then for k = 2, #plowW, 2 do fw = fw + plowW[k] end end
+  local fw, fs, fb, kg = 0, 0, 0, 0
+  if plowWT >= 0 then for k = 2, #plowW, 3 do fw, fs = fw + plowW[k], fs + plowW[k + 1] end end
+  local gs = {}
+  for i = 1, #wheelList do gs[i] = sfmt('%.2f', grip[i] or 1) end
   if plowNT >= 0 then for k = 2, #plowN, 2 do fb = fb + plowN[k] end end
   for _, m in pairs(mudMass) do kg = kg + m end
   local e = electrics and electrics.values or {}
-  return sfmt('plowWheels %.0f N, plowBody %.0f N (%d nodes), mudMass %.1f kg, vehMass %.0f kg | gear %s rpm %.0f thr %.2f brk %.2f ws %.1f',
-    fw, fb, #plowN / 2, kg, vehMass, tostring(e.gear), e.rpm or 0, e.throttle or 0, e.brake or 0, e.wheelspeed or 0)
+  return sfmt('plowWheels %.0f N, side %.0f N, grip %s, plowBody %.0f N (%d nodes), mudMass %.1f kg, vehMass %.0f kg | gear %s rpm %.0f thr %.2f brk %.2f ws %.1f',
+    fw, fs, table.concat(gs, ' '), fb, #plowN / 2, kg, vehMass, tostring(e.gear), e.rpm or 0, e.throttle or 0, e.brake or 0, e.wheelspeed or 0)
 end
 
 local gvec = vec3()
@@ -819,17 +862,25 @@ local function applyPlow(dt)
   local sp = sqrt(vx * vx + vy * vy)
   if not (sp > 0.005) then return end
   local sum = 0
-  if plowWT >= 0 then for k = 2, #plowW, 2 do sum = sum + plowW[k] end end
+  if plowWT >= 0 then for k = 2, #plowW, 3 do sum = sum + plowW[k] + plowW[k + 1] end end
   if plowNT >= 0 then for k = 2, #plowN, 2 do sum = sum + plowN[k] end end
   -- N per (m/s): below vRef the drag is viscous (sum / vRef); held for a whole frame, so it
   -- may take at most half the speed per frame or it overshoots and shakes a light vehicle
   local c = min(1 / max(sp, plowVRef), 0.5 * max(vehMass, 100) / max(dt * sum, 1e-6))
   if plowWT >= 0 then
-    for k = 1, #plowW - 1, 2 do
+    for k = 1, #plowW - 2, 3 do
       local w = wheelList[plowW[k]]
       if w and not w.wd.isBroken then
         local h = -0.5 * plowW[k + 1] * c
-        gvec:set(vx * h, vy * h, 0)
+        local fx, fy = vx * h, vy * h
+        local side = plowW[k + 2]
+        if side > 0 then
+          local a, b = obj:getNodePosition(w.n1), obj:getNodePosition(w.n2)
+          local ax, ay = b.x - a.x, b.y - a.y
+          local s = -0.5 * side * c * (vx * ax + vy * ay) / max(ax * ax + ay * ay, 1e-4)
+          fx, fy = fx + ax * s, fy + ay * s
+        end
+        gvec:set(fx, fy, 0)
         obj:applyForceVectorTime(w.n1, gvec, dt)
         obj:applyForceVectorTime(w.n2, gvec, dt)
       end
@@ -841,6 +892,22 @@ local function applyPlow(dt)
       gvec:set(vx * h, vy * h, 0)
       obj:applyForceVectorTime(plowN[k], gvec, dt)
     end
+  end
+end
+
+-- soil grip factor eased towards the last one sent (0.15 s; back to 1 out of the soil), the
+-- tread nodes rewritten when the total moved 0.03
+local function applySoilGrip(dt)
+  if plowWT < 0 then for i in pairs(soilT) do soilT[i] = nil end end
+  if next(soilT) == nil and next(soilG) == nil then return end
+  local e = min(1, dt / 0.15)
+  for i = 1, #wheelList do
+    local g, t = soilG[i] or 1, soilT[i] or 1
+    g = g + (t - g) * e
+    if abs(g - t) < 0.01 then g = t end
+    soilG[i] = g ~= 1 and g or nil
+    local f, now = g * (coatG[i] or 1), grip[i] or 1
+    if abs(f - now) > 0.03 or (g == t and abs(f - now) > 0.005) then applyGrip(i, f) end
   end
 end
 
@@ -867,6 +934,7 @@ end
 local function updateGFX(dt)
   if not configured then return end
   applyPlow(dt)
+  applySoilGrip(dt)
   applyGuide(dt)
   accStats = accStats + dt
   if accStats >= 1 then

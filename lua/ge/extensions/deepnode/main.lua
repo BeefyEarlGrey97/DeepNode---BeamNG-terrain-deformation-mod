@@ -315,7 +315,9 @@ local defaults = {
     loadRadius = 70,
     vehLoadRadius = 20,     -- m round vehicles (look-ahead points); the camera keeps loadRadius
     cacheMax = 600,         -- sectors kept hidden after leaving the radius (no rebuild on return)
-    urgentBatch = 0.25,     -- s an urgent sector rebuild waits to take in more fresh ruts
+    -- s an urgent sector rebuild waits to take in more fresh ruts. 0: the first rut of every
+    -- tile stays covered by the old sector mesh until that rebuild (0.25 = rut 1.2 m late)
+    urgentBatch = 0,
     unloadMargin = 40,
     buildBudgetMs = 2.0,
     catchUpBudgetMs = 3.0,  -- budget per frame while a sector near a vehicle is unbuilt (hole) or urgent (hidden ruts)
@@ -414,27 +416,35 @@ local defaults = {
     --  spinDigMax: replaces stamp.spinDigMax for the kind (mud: a spinning truck digs
     --    itself down to its belly, ~0.6 m with a 6x6 in clay)
     --  kc, kphi: Bekker moduli (N/m^(n+1), N/m^(n+2)) for the bearing sinkage (stamp.bearing):
-    --    game-soft values, Percheron wheel (18 kN, 0.39 m wide, R 0.6) ~0.2 m in mud, ~0.1 m in sand
+    --    game-soft values; Percheron wheel (18 kN, 0.39 m wide, R 0.6) 0.55 m in mud, 0.13 m in sand
     --  loose: bulldozing drag (physics.plow) with the local-shear factors of loose soil
     --  plowFree: m of soil over the tyre bottom the ground model's own soft layer (defaultDepth)
     --    already drags on: a tyre plows only what stands above it
+    --  sinkRef: m a ground.refLoad wheel sinks on this kind (ground.sinkScale, ground.grip)
+    --  shearK: m of shear at which the soil's grip builds up (Wong tables 2.4: mud 2.5 cm, loose
+    --    sand 1.5, snow 2 = between 4 inside the snow and 0.4 under rubber), rebound: m^2, see ground.rebound (0.1 MPa / Wong's unloading Au)
+    --  pw: Pa, pressure scale of a snow cover on hard ground (Wong 4.59, snow A); passE: exponent
+    --    of the soil memory instead of 2 / (2n + 1) (packed snow: Wong table 8.8, +6 % on pass 2)
     kinds = {
       mud = { bermFraction = 0.85, maxSlope = 1.0, soilN = 0.5, soften = 0.1, slipBeta = 0.2, spinDig = 0.8, spinDigMax = 0.3,
               kc = 800, kphi = 90000, c = 6000, phi = 10, gamma = 16000,
+              sinkRef = 0.24, shearK = 0.025, rebound = 0.0016,
               rimDepth = 0, bermCap = 0.2, bermPeak = 0.4, bermWidthFactor = 1.0, bow = 0.45, bowLen = 0.75 },
       sand = { bermFraction = 0.5, maxSlope = 0.7, bermDepthRef = 0.1, soilN = 1.1, soften = 0, slipBeta = 1.0, spinDig = 1.4,
                kc = 20000, kphi = 1600000, c = 1000, phi = 30, gamma = 15500, loose = true, plowFree = 0.12,
+               sinkRef = 0.13, shearK = 0.015, rebound = 0.0005,
                bermCap = 0.16, bermPeak = 0.35, bow = 0.4, bowLen = 0.45 },
       -- snow compacts under the tyre more than it is pushed aside (small berms), the walls
       -- of a packed rut stand steep; Bekker n for snow ~1.0-1.6 (Wong, Terramechanics);
       -- first values, to tune on polish_roads_winter
       snow = { bermFraction = 0.15, maxSlope = 1.4, soilN = 1.3, soften = 0, slipBeta = 0.5, spinDig = 1.0,
-               c = 1000, phi = 20, gamma = 3000,
+               c = 1000, phi = 20, gamma = 3000, sinkRef = 0.2, shearK = 0.02, rebound = 0.0012,
+               pw = 61000, passE = 0.09,
                bermCap = 0.12, bermPeak = 0.35, bow = 0.25 },
       -- firm (grass, dirt): turf and packed soil compact, little is pushed aside; spinning
       -- tears it up slowly
       firm = { bermFraction = 0.2, maxSlope = 1.6, soilN = 0.8, soften = 0, slipBeta = 0.15, spinDig = 0.4,
-               c = 10000, phi = 25, gamma = 17000 },
+               c = 10000, phi = 25, gamma = 17000, sinkRef = 0.06, shearK = 0.02, rebound = 0.0005 },
     },
     -- Soil memory (Bekker multi-pass rule, Chrono SCM yield memory): a cell remembers how
     -- many tyre passes it took and how deep the first one went (z1). Pass N may carve down
@@ -450,6 +460,39 @@ local defaults = {
     -- could dig 5.2x the first one's depth in mud (N^1 x softening): the rear axles buried
     -- themselves and the trucks bogged (gridmap_v2 runs ending at 1 m/s); now ~1.9x
     soil = { enabled = true, passGap = 0.6, trainGap = 10, trainWeight = 0.25 },
+  },
+  -- Ground model (2026-12-25; Wong "Terramechanics", Muro & O'Brien, Altair soft-soil tyre, see
+  -- docs/REFERENCE.md). Every switch is live and on the window's Config tab; all off = v0.10.0.
+  ground = {
+    -- tyre grip follows the soil's shear curve (c / p + tan phi)(1 - K/(i l)(1 - e^(-i l/K))) over
+    -- slip i, contact length l and pressure p, relative to a refLoad wheel at gripRefSlip
+    grip = true,
+    gripRefSlip = 0.3, gripMinSlip = 0.1, gripMin = 0.5, gripMax = 1.3,
+    -- rut depth x (load / (width sqrt(D)))^(2/(2n+1)) relative to the reference wheel, less on
+    -- tyres soft enough to flatten; at most sinkCap x sinkRef deep before slip
+    sinkScale = true,
+    refLoad = 18000, refWidth = 0.39, refDiameter = 1.2, -- 8x8 Percheron
+    sinkMin = 0.4, sinkMax = 1.6, sinkCap = 1.6,
+    carcass = 30000,        -- Pa a tyre's carcass carries on top of its air pressure
+    -- a rolling tyre drags on the soil it compacts, not as a bulldozer (Wong p. 397);
+    -- locked wheels, bellies and bumpers still plow
+    compact = true,
+    compactGain = 0.7,      -- 1 = the full formula; the engine's soft layer already drags too
+    -- slip sinkage ~ (i / (1 - i))^1.07 (Muro 2.48) instead of i / (i + 0.2)
+    slipCurve = true,
+    slipMax = 1.0,          -- deepest slip sinkage as a share of the sinkage
+    slipTime = 0.5,         -- s it takes to build up
+    -- locked or skidding wheels dig in and plow
+    skid = true,
+    skidStart = 0.4,        -- skid ratio where it starts (Muro fig. 2.29: flat below, steep past 0.7)
+    -- soil pushed aside by a tyre moving sideways (Hegedus), against its sideways velocity
+    side = true,
+    sideGain = 1.0,
+    -- snow: sinkage levels off with pressure (pw), packed snow hardly deepens (passE)
+    snow = true,
+    -- a rut springs back kinds.*.rebound / depth (p / (Au z), Wong 4.24), at most 30 %:
+    -- shallow ruts more, deep ones less than the flat stamp.relaxKeep
+    rebound = true,
   },
   report = {
     -- wheel/body reports per second; swept stamps keep ruts continuous. 30 Hz cost 38 ms
@@ -5214,6 +5257,73 @@ function P.plowForce(K, x, y, zb, vx, vy, b, ahead, cap, free)
   return min(cap, (cfg.physics.plow.gain or 1) * b * (P.plowPerWidth(K, z) - P.plowPerWidth(K, free)))
 end
 
+-- Ground model (cfg.ground). load N, b tyre width m, R radius m, pg Pa ground pressure of the
+-- flattened tyre (nil = unknown, rigid), K the soil kind.
+
+-- sinkage relative to the reference wheel's (1 = same depth)
+function P.sinkScale(K, load, b, R, pg)
+  local g = cfg.ground
+  local z0 = K.sinkRef
+  if not z0 then return 1 end
+  local q, q0 = load / (b * sqrt(2 * R)), g.refLoad / (g.refWidth * sqrt(g.refDiameter))
+  local rel
+  if g.snow and K.pw then
+    -- snow cover: z ~ 1 - exp(-p / pw), p over the arc sqrt(D z0) or of the flattened tyre
+    local p, p0 = q / sqrt(z0), q0 / sqrt(z0)
+    if pg and pg < p then p = pg end
+    rel = (1 - math.exp(-p / K.pw)) / (1 - math.exp(-p0 / K.pw))
+  else
+    local n = K.soilN or 0.5
+    local e = 2 / (2 * n + 1)
+    rel = (q / q0) ^ e
+    if pg then
+      -- soil stiffness the reference depth implies; a tyre flattens at (pg / k)^(1/n)
+      local k = 3 * q0 / ((3 - n) * z0 ^ (1 / e))
+      rel = min(rel, (pg / k) ^ (1 / n) / z0)
+    end
+  end
+  return clamp(rel, g.sinkMin, g.sinkMax)
+end
+
+-- thrust / load the soil can give at slip i with the tyre d deep (Wong 11.38, Janosi-Hanamoto)
+function P.soilThrust(K, load, b, R, d, pg, i)
+  local l = clamp(max(pg and load / (b * pg) or 0, sqrt(2 * R * max(d, 0))), 0.1, 1.6 * R)
+  local x = i * l / (K.shearK or 0.025)
+  return (K.c * b * l / load + math.tan(math.rad(K.phi or 10))) * (1 - (1 - math.exp(-x)) / x)
+end
+-- tyre friction factor from it, relative to the reference wheel at gripRefSlip
+function P.soilGrip(K, load, b, R, d, pg, i)
+  local g = cfg.ground
+  if not (K and K.c and K.sinkRef) then return 1 end
+  local ref = P.soilThrust(K, g.refLoad, g.refWidth, g.refDiameter * 0.5, K.sinkRef, nil, g.gripRefSlip)
+  return clamp(P.soilThrust(K, load, b, R, d, pg, clamp(i, g.gripMinSlip, 1)) / ref, g.gripMin, g.gripMax)
+end
+
+-- extra sinkage at slip i as a share of the sinkage; the same as the old curve at 20 % slip
+function P.slipSink(beta, i)
+  if not (beta and beta > 0 and i > 0) then return 0 end
+  if not cfg.ground.slipCurve then return i > 0.02 and beta * i / (i + 0.2) or 0 end
+  i = min(i, 0.95)
+  return min(cfg.ground.slipMax, beta * 0.5 * (4 * i / (1 - i)) ^ 1.074)
+end
+
+-- drag (N) of a tyre z deep compacting the soil from z0 (already packed) down to z:
+-- load x 3 sqrt(z / D) / ((n + 1)(3 - n)) (Wong 11.14 with 11.21) for the new share
+function P.compactDrag(K, load, R, z, z0)
+  if not (z > max(z0, 0.005)) then return 0 end
+  local n = K and K.soilN or 0.5
+  return load * 3 * sqrt(z / (2 * R)) / ((n + 1) * (3 - n)) * (1 - (max(z0, 0) / z) ^ (n + 1))
+end
+
+-- soil wedge pushed aside, N per m of tyre side h deep (Hegedus, Altair eq. 16 at alpha' = 0)
+function P.sidePerWidth(K, h)
+  if not (K and K.c and h > 0) then return 0 end
+  local ph = math.rad(K.phi or 10)
+  local X = math.pi / 4 - ph / 2
+  local cot = 1 / math.tan(X)
+  return (cot + math.tan(X + ph)) * (h * K.c + 0.5 * (K.gamma or 16000) * h * h * (cot + cot * cot * math.tan(ph)))
+end
+
 -- Mud surface or terrain height.
 function M.groundAt(x, y)
   local z = surfaceAt(x, y)
@@ -5313,7 +5423,13 @@ local function writeOne(tx, ty, i, j, z, tr)
     -- It settles once when the tile freezes (P.finishRelax; bermMaxC > 128 marks a berm).
     local lo = min(t.peakLo[idx], c)
     t.peakLo[idx] = lo
-    c = max(c, floor(128 - cfg.stamp.relaxKeep * (128 - lo) + 0.5))
+    local q, rb = 128 - lo, P.kRebound
+    if rb then -- ground.rebound: rb / depth metres, in rut codes
+      local span = max(t.rest[idx] - t.floor[idx], 0.01)
+      c = max(c, floor(lo + min(0.3 * q, rb * 16384 / (max(q, 1) * span * span)) + 0.5))
+    else
+      c = max(c, floor(128 - cfg.stamp.relaxKeep * q + 0.5))
+    end
     t.peakHi[idx] = max(t.peakHi[idx], c)
     t.bermMaxC = max(t.bermMaxC, c)
   end
@@ -5695,7 +5811,9 @@ local function stampSwept(p0x, p0y, p0z, dx, dy, dz, L, axx, axy, fwx, fwy, R, t
         local u2 = (s - lo + rimW) / (hi - lo + 2 * rimW)
         if u2 > 0 and u2 < 1 then
           local t, idx = vertexRef(gcx, gcy)
-          if t and t.rest[idx] - t.floor[idx] > 0.002 then
+          -- untouched ground only: raised in the rut of the axle ahead it was carved away
+          -- again a moment later, and the rut flashed (2026-12-22)
+          if t and t.track[idx] == 0 and t.rest[idx] - t.floor[idx] > 0.002 then
             local rest = t.rest[idx]
             local dep = rest - (p0z + dz - R)
             if dep > 0 then
@@ -5788,11 +5906,12 @@ function P.setStampKind(kind, depth, key)
     S.key, S.gap = key, so.passGap or 0.6
     S.trainGap = so.trainGap or 10
     S.trainW = max(1, floor((so.trainWeight or 0.25) * 4 + 0.5))
-    S.e, S.soften = 2 / (2 * K.soilN + 1), K.soften or 0
+    S.e, S.soften = cfg.ground.snow and K.passE or 2 / (2 * K.soilN + 1), K.soften or 0
     P.soil = S
   else
     P.soil = nil
   end
+  P.kRebound = cfg.ground.rebound and K and K.rebound or nil
   P.kRim = K and K.rimDepth or st.rimDepth
   P.kBermCap = min(bermMax, K and K.bermCap or st.bermCap or bermMax)
   P.kPeak = K and K.bermPeak or st.bermPeak or 0.5
@@ -6084,7 +6203,8 @@ function P.finishRelax(t)
   for k = 0, (N + 1) * (N + 1) - 1 do
     local c = rut[k]
     if c < 128 then
-      local target = floor(128 - keepLo * (128 - lo[k]) + 0.5)
+      -- (instantSettle: settled when written)
+      local target = st.instantSettle and c or floor(128 - keepLo * (128 - lo[k]) + 0.5)
       if c < target then rut[k] = target end
     elseif c > 128 then
       local target = floor(128 + keepHi * (hi[k] - 128) + 0.5)
@@ -6106,10 +6226,6 @@ function P.newVehState(vid)
     tyres = {}, lod = 1, stats = nil, box = nil }
 end
 
-function P.configureVehicle(vid)
-  local veh = getObjectByID(vid)
-  if not veh then return end
-  local vs = P.vehs[vid] or P.newVehState(vid)
 -------------------------------------------------------------------------------
 -- liquid mud (stamp.liquid)
 -------------------------------------------------------------------------------
@@ -6118,7 +6234,7 @@ function P.configureVehicle(vid)
 -- the height difference accelerates (gravity) and viscosity damps, so the mud the tyre
 -- pushes aside runs back round it, piles against it and sloshes before it settles. The
 -- tyre is a solid obstacle (no flux into or out of the cells it fills): mud never sticks
--- to it, it flows round it and closes in behind it. Bingham yield: below `yield` slope
+-- to it, it flows round it and closes in behind the last axle (P.liquidHold). Bingham yield: below `yield` slope
 -- the mud holds (ruts stay ruts); only disturbed mud (dug, berm, tyre track) gives mud
 -- away, undisturbed mud (pre-rutted roads included) only receives. The window follows
 -- the vehicle cell by cell (flow state carried) and keeps flowing `life` s after it left. Writes go through writeVertex (tile copies,
@@ -6134,7 +6250,8 @@ function P.liquidKind(x, y)
 end
 
 -- a wheel report: the tyre is an obstacle until the next one
-function P.liquidTyre(vid, wi, px, py, pz, axx, axy, fwx, fwy, R, Wt)
+-- lead: m along fw that the rut is already carved ahead of the tyre (predictive stamping)
+function P.liquidTyre(vid, wi, px, py, pz, axx, axy, fwx, fwy, R, Wt, lead)
   local kf = P.liquidKind(px, py)
   if not kf then return end
   local lo, hi
@@ -6144,7 +6261,26 @@ function P.liquidTyre(vid, wi, px, py, pz, axx, axy, fwx, fwy, R, Wt)
   else
     lo, hi = -0.5 * (Wt or 0.3), 0.5 * (Wt or 0.3)
   end
-  P.liqTyres[vid * 64 + wi] = { px, py, pz, axx, axy, fwx, fwy, R, lo, hi, simTime, vid, kf }
+  P.liqTyres[vid * 64 + wi] = { px, py, pz, axx, axy, fwx, fwy, R, lo, hi, simTime, vid, kf, lead or 0 }
+end
+
+-- Stretch of a tyre's track (from, to, m along its heading) where the mud holds still: up to
+-- the next tyre ahead in the same track, and over the part carved ahead of the tyre. Mud that
+-- ran back in between two axles was carved out again by the next one, and the rut flashed.
+function P.liquidHold(ty)
+  local f0, f1 = 0, 0
+  local ld = ty[14]
+  if ld > 0.02 then f1 = ld + ty[8] elseif ld < -0.02 then f0 = ld - ty[8] end
+  local nxt = huge
+  for _, o in pairs(P.liqTyres) do
+    if o ~= ty and o[12] == ty[12] then
+      local dx, dy = o[1] - ty[1], o[2] - ty[2]
+      local f, s = dx * ty[6] + dy * ty[7], dx * ty[4] + dy * ty[5]
+      if f > 0.1 and f < nxt and s + o[10] > ty[9] and s + o[9] < ty[10] then nxt = f end
+    end
+  end
+  if nxt < huge then f1 = max(f1, nxt) end
+  return f0, f1
 end
 
 -- window over [gx0, gx0 + Gx) x [gy0, gy0 + Gy); flow state of the old one carried over
@@ -6196,11 +6332,13 @@ local function liqStep(w, dt, lc)
   -- obstacles: grid vertices inside a tyre
   for _, ty in pairs(P.liqTyres) do
     local px, py, pz, axx, axy, fwx, fwy, R, lo, hi = ty[1], ty[2], ty[3], ty[4], ty[5], ty[6], ty[7], ty[8], ty[9], ty[10]
-    local ext = max(abs(lo), abs(hi)) + R
-    local i0 = max(0, floor((px - ext - ter.ox) / CELL) - gx0)
-    local i1 = min(Gx - 1, ceil((px + ext - ter.ox) / CELL) - gx0)
-    local j0 = max(0, floor((py - ext - ter.oy) / CELL) - gy0)
-    local j1 = min(Gy - 1, ceil((py + ext - ter.oy) / CELL) - gy0)
+    local f0, f1 = P.liquidHold(ty)
+    local a, b, lat = min(f0, -R), max(f1, R), max(abs(lo), abs(hi)) + 0.03
+    local ex, ey = lat * abs(axx), lat * abs(axy)
+    local i0 = max(0, floor((px + min(a * fwx, b * fwx) - ex - ter.ox) / CELL) - gx0)
+    local i1 = min(Gx - 1, ceil((px + max(a * fwx, b * fwx) + ex - ter.ox) / CELL) - gx0)
+    local j0 = max(0, floor((py + min(a * fwy, b * fwy) - ey - ter.oy) / CELL) - gy0)
+    local j1 = min(Gy - 1, ceil((py + max(a * fwy, b * fwy) + ey - ter.oy) / CELL) - gy0)
     for j = j0, j1 do
       for i = i0, i1 do
         local k = j * Gx + i
@@ -6208,7 +6346,8 @@ local function liqStep(w, dt, lc)
           local rx, ry = ter.ox + (gx0 + i) * CELL - px, ter.oy + (gy0 + j) * CELL - py
           local s = rx * axx + ry * axy
           local f = rx * fwx + ry * fwy
-          if s > lo - 0.03 and s < hi + 0.03 and f * f < R * R and h[k + 1] > pz - sqrt(R * R - f * f) - 0.03 then
+          if s > lo - 0.03 and s < hi + 0.03
+            and (f > f0 and f < f1 or f * f < R * R and h[k + 1] > pz - sqrt(R * R - f * f) - 0.03) then
             obs[k + 1] = 1
           end
         end
@@ -6340,6 +6479,10 @@ function P.liquidStep(dt)
   end
 end
 
+function P.configureVehicle(vid)
+  local veh = getObjectByID(vid)
+  if not veh then return end
+  local vs = P.vehs[vid] or P.newVehState(vid)
   P.vehs[vid] = vs
   local payload = {
     ter = { ox = ter.ox, oy = ter.oy, sq = ter.sq, ts = TS, key = KEY },
@@ -6504,9 +6647,10 @@ function M.onVehicleBox(vid, cx, cy, fx, fy, hl, hw, px, py)
   vs.box = b
 end
 
-P.REPORT_STRIDE = 16
--- wheels flat stride 16: i, hub xyz, axle xyz, forward x y, wheel load (N, the wheel's own
--- down force), radius, width, immersion, slip, |omega|, drive torque (N m)
+P.REPORT_STRIDE = 18
+-- wheels flat stride 18: i, hub xyz, axle xyz, forward x y, wheel load (N, the wheel's own
+-- down force), radius, width, immersion, slip, |omega|, drive torque (N m), tyre air
+-- pressure over ambient (Pa, -1 = unknown), m the tyre is squashed under the hub
 -- nodes flat stride 4: cid, x, y, z
 
 -- Vehicles that change the ground (ring.physicalVehicles): 'all', 'player' (the player's
@@ -6543,10 +6687,11 @@ function M.onMudReport(vid, w, nodes, tris)
   local plowCfg = cfg.physics.plow
   if plowCfg and plowCfg.enabled == false then plowCfg = nil end
   local plow, plowN = nil, nil
+  local G = cfg.ground
   -- plow: the mud ahead is sampled along the vehicle's own (smooth) velocity, not along
   -- report-to-report positions of a hub or node (they jitter with the suspension)
   local pvx, pvy = 0, 0
-  if plowCfg then
+  if plowCfg or G.side or G.grip then
     local veh = getObjectByID(vid)
     local vv = veh and veh:getVelocity()
     if vv and isFinite(vv.x) and isFinite(vv.y) then pvx, pvy = vv.x, vv.y end
@@ -6561,6 +6706,9 @@ function M.onMudReport(vid, w, nodes, tris)
       local R, W, d, slip, om = w[k + 10], w[k + 11], w[k + 12], w[k + 13], w[k + 14]
       local torque = w[k + 15]
       if not isFinite(torque) then torque = 0 end
+      local air = w[k + 16]
+      local pg = isFinite(air) and air >= 0 and air + G.carcass or nil
+      local flat = isFinite(w[k + 17]) and w[k + 17] or 0
       local ok = isFinite(wi) and isFinite(px) and isFinite(py) and isFinite(pz) and isFinite(ax) and isFinite(ay)
         and isFinite(az) and isFinite(fx) and isFinite(fy) and isFinite(R) and isFinite(W) and isFinite(d)
         and isFinite(slip) and isFinite(om) and R > 0.05 and R < 3 and W > 0.02 and W < 2
@@ -6625,15 +6773,24 @@ function M.onMudReport(vid, w, nodes, tris)
             local q0 = st.torqueDigStart or 0.25
             if q > q0 then dig = dig + tq * min(q - q0, 1.5) * rdt * ls end
           end
+          -- slip ratio of a spinning wheel, skid ratio of a braked one (0..1)
+          local sr = spin / max(0.5, om * R)
+          local skid = clamp(-slip / max(1, om * R - slip), 0, 1)
           -- ground kind under the hub: berms, wall slope, soil memory, slip sinkage
           local K = P.setStampKind(P.kindAtWorld(px, py), d, (vid % 2000) * 32 + wi % 32)
           digMax = digMax * (K and K.spinDigMax or st.spinDigMax or 0)
           if K then
             local sd = K.spinDig or 1
             dig, digMax = dig * sd, digMax * sd
-            -- slip sinkage: s = slip ratio, saturating (Reece 1965, Baek et al. 2020)
-            local sr = spin / max(0.5, om * R)
-            local slipF = (K.slipBeta or 0) > 0 and sr > 0.02 and K.slipBeta * sr / (sr + 0.2) or 0
+            -- slip sinkage: s = slip ratio (P.slipSink); a locked wheel digs like a spinning one
+            local s = sr
+            if G.skid then s = max(s, (skid - G.skidStart) / (1 - G.skidStart)) end
+            local slipF = P.slipSink(K.slipBeta, s)
+            if G.slipCurve then -- it takes some shear travel to build up
+              local f0 = prev and prev.slipF or 0
+              slipF = f0 + (slipF - f0) * (1 - math.exp(-rdt / G.slipTime))
+              if prev then prev.slipF = slipF end
+            end
             local rest = st.bearing ~= false and K.kphi and d > 0 and P.restAt(px, py)
             if rest then
               -- Bearing sinkage (Bekker rigid wheel, Wong "Theory of Ground Vehicles"):
@@ -6646,12 +6803,34 @@ function M.onMudReport(vid, w, nodes, tris)
               local zb = (3 * (isFinite(load) and load > 0 and load or ref)
                 / ((3 - n) * ((K.kc or 0) + W * K.kphi) * sqrt(2 * R))) ^ (2 / (2 * n + 1))
               pzs = rest - zb * (1 + slipF) + R
-            elseif slipF > 0 and d > 0 then
-              pzs = pz - slipF * min(d, R * 0.5)
+            elseif d > 0 then
+              -- carve to the tyre bottom; ground.sinkScale: x the depth this wheel makes
+              -- against the reference wheel, bounded, or floor and tyre chase each other down
+              local z = d
+              if G.sinkScale and K.sinkRef then
+                z = min(max(d - flat, 0), G.sinkCap * K.sinkRef) * P.sinkScale(K, isFinite(load) and load > 0 and load or ref, W, R, pg)
+              end
+              local extra = slipF * min(z, R * 0.5)
+              pzs = pz + d - z - extra
+              -- spin digging goes on from there, not on top of it
+              if G.slipCurve then digMax = max(0, digMax - extra) end
             end
           end
           if prev then prev.still, prev.spin, prev.R = still, spin, R end
-          -- bulldozing drag of the mud ahead of the tyre (before its own stamp carves it)
+          -- the predicted end follows the ground: with the height of here the rut came out
+          -- too shallow (or missing) downhill and too deep uphill
+          local r0, r1 = P.restAt(px, py), P.restAt(tgx, tgy)
+          local dzl = r0 and r1 and r1 - r0 or 0
+          -- bulldozing drag of the mud ahead of the tyre (before its own stamp carves it):
+          -- from the predicted end, the last stamp already carved the ground up to there
+          local fDrag, fSide, grip = 0, 0, 1
+          local wl = (isFinite(load) and load > 0) and load or ref
+          if phys and G.grip and K and d > 0 then
+            local sp = sqrt(pvx * pvx + pvy * pvy)
+            -- shear in any direction builds the grip: spin, skid or sliding sideways
+            grip = P.soilGrip(K, wl, W, R, d - flat, pg, max(sr, skid, abs(pvx * axx + pvy * axy) / max(1, sp)))
+            if sp < 0.3 and om * R < 0.3 then grip = max(1, grip) end -- standing: static grip
+          end
           if plowCfg and phys then
             local b = W
             if type(Wt) == 'table' then
@@ -6659,19 +6838,47 @@ function M.onMudReport(vid, w, nodes, tris)
               for _, ty in ipairs(Wt) do lo = min(lo, ty.o - ty.w * 0.5); hi = max(hi, ty.o + ty.w * 0.5) end
               if hi > lo then b = hi - lo end
             end
-            local cap = (plowCfg.maxLoadShare or 0.6) * ((isFinite(load) and load > 0) and load or ref)
+            local cap = (plowCfg.maxLoadShare or 0.6) * wl
             -- ahead along the tyre's heading, on the side the vehicle moves to
             local along = pvx * fwx + pvy * fwy
-            local f = P.plowForce(K, px, py, pz - R, fwx * along, fwy * along, b, (plowCfg.lookAhead or 0.6) * R, cap,
-              K and K.plowFree)
-            if f > 0 then
-              plow = plow or {}
-              plow[#plow + 1] = sfmt('%d,%.0f', wi, f)
+            local ahead = (plowCfg.lookAhead or 0.6) * R
+            local bull = 1
+            if G.compact then
+              -- rolling: compaction of the soil not packed yet; bulldozing as the wheel locks
+              bull = G.skid and clamp((skid - 0.5) / 0.4, 0, 1) or 0
+              local sg = along < 0 and -1 or 1
+              local s = abs(along) > 0.02 and surfaceAt(tgx + fwx * sg * ahead, tgy + fwy * sg * ahead)
+              if s and K then
+                -- (the squashed tyre's bottom is `flat` higher; d less the soil ahead is not)
+                local z0 = max(d - (s - (pz - R + dzl)), K.plowFree or 0)
+                fDrag = min(cap, G.compactGain * P.compactDrag(K, wl, R, min(d - flat, R), z0)) * (1 - bull)
+              end
             end
+            if bull > 0 then
+              fDrag = fDrag + bull * P.plowForce(K, tgx, tgy, pz - R + dzl, fwx * along, fwy * along, b, ahead, cap,
+                K and K.plowFree)
+            end
+            -- sideways: the tyre's length in the mud pushes the rut wall (the vehicle scales it
+            -- by the sine of its slip angle)
+            local across = pvx * axx + pvy * axy
+            if G.side and K and abs(across) > 0.05 then
+              local o = (b * 0.5 + 0.15) * (across < 0 and -1 or 1)
+              local s = surfaceAt(px + axx * o, py + axy * o)
+              local h = s and min(s - (pz - R), R) or 0
+              local free = K.plowFree or 0
+              if h > free then
+                fSide = min(cap, G.sideGain * 2 * sqrt(max(0, h * (2 * R - h))) * (P.sidePerWidth(K, h) - P.sidePerWidth(K, free)))
+              end
+            end
+          end
+          if fDrag > 0 or fSide > 0 or grip ~= 1 then
+            plow = plow or {}
+            plow[#plow + 1] = sfmt('%d,%.0f,%.0f,%.3f', wi, fDrag, fSide, grip)
           end
           if still then
             -- skip
           elseif prev and simTime - prev.t < 0.35 and (tgx - prev.x) ^ 2 + (tgy - prev.y) ^ 2 < st.maxSweep * st.maxSweep then
+            pzs = pzs + dzl
             P.stampWheel(prev.x, prev.y, prev.z, tgx, tgy, pzs, axx, axy, fwx, fwy, R, Wt, tr, false, dig, digMax)
           else
             tgx, tgy = px, py -- jump or first report: no prediction from a stale speed
@@ -6679,7 +6886,8 @@ function M.onMudReport(vid, w, nodes, tris)
           end
           -- the tyre is an obstacle for the liquid mud (inside this block: axx..fwy and Wt
           -- are its locals; called after it they were nil and liqStep threw every frame)
-          if phys then P.liquidTyre(vid, wi, px, py, pz, axx, axy, fwx, fwy, R, Wt) end
+          if phys then P.liquidTyre(vid, wi, px, py, pz, axx, axy, fwx, fwy, R, Wt,
+            (tgx - px) * fwx + (tgy - py) * fwy) end
         end
         -- tyre mud only on soft ground: the tile meshes (and so the vehicle's reports)
         -- also cover the hard squares at the mud's edge, where mudLayerAt falls back to
@@ -6742,7 +6950,7 @@ function M.onMudReport(vid, w, nodes, tris)
     local veh = getObjectByID(vid)
     if veh then
       veh:queueLuaCommand(sfmt('if deepnode_vehicle and deepnode_vehicle.setPlow then deepnode_vehicle.setPlow({%s},%s,%.2f) end',
-        plow and table.concat(plow, ',') or '', plowN and '{' .. table.concat(plowN, ',') .. '}' or 'nil', plowCfg.vRef or 0.4))
+        plow and table.concat(plow, ',') or '', plowN and '{' .. table.concat(plowN, ',') .. '}' or 'nil', plowCfg and plowCfg.vRef or 0.4))
     end
     vs.plowed = plow ~= nil or plowN ~= nil
   end
@@ -6750,7 +6958,7 @@ function M.onMudReport(vid, w, nodes, tris)
     P.stampHull(vs, tris)
   end
   -- later stamps (relax, other callers) use the global rules
-  P.soil, P.kBerm, P.kSlope, P.kRim = nil, nil, nil, nil
+  P.soil, P.kBerm, P.kSlope, P.kRim, P.kRebound = nil, nil, nil, nil, nil
   P.kBermCap, P.kPeak, P.kBow, P.kBowLen, P.bermAtWall, P.kBermW = nil, nil, nil, nil, nil, nil
   P.printOnly, P.bodyStamp = false, false
 end
@@ -7131,6 +7339,12 @@ function P.shownChange(t)
   return mx
 end
 
+-- s a new rut stays covered after its upload: the replaced mesh (or the sector mesh, for a
+-- tile's first mesh) is drawn pool.hideFrames longer and lies above it; 0 = same object
+function P.heldTime(before, after)
+  return after ~= before and (cfg.pool.hideFrames or 3) * (P.simDt or 0) or 0
+end
+
 P.rebuildList = {}
 -- tiles built without their decal copies while dug (tileMesh.buildTile) rebuild once quiet
 function P.decalQuiet()
@@ -7300,7 +7514,8 @@ function P.rebuildTiles()
     elseif done >= cfg.ring.maxTileBuildsPerFrame or (done > 0 and timer:stop() > cfg.ring.meshBudgetMs) then
       break
     end
-    local hadMesh = t.obj ~= nil
+    local obj0 = t.obj
+    local hadMesh = obj0 ~= nil
     local prebuild = not t.rutted and not hadMesh
     if fm and prebuild and t.sortD > ownR2 then
       -- Untouched tile: its sector already draws exactly this surface.
@@ -7342,12 +7557,14 @@ function P.rebuildTiles()
       end
       if shown or meshes and tm.present(t, meshes) then
         if minVis > 0 and t.obj then P.snapshotShown(t) end
+        -- a new object shows its rut only once the replaced mesh above it is hidden
+        local held = P.heldTime(obj0, t.obj)
         -- rut lag readout: visible changes only, from when they were made (or came out
         -- from under the vehicle)
-        if t.pendSince and t.bigChange then P.noteLag(simTime - max(t.bigSince or t.pendSince, t.visSince or 0), P.camDist2(t)) end
+        if t.pendSince and t.bigChange then P.noteLag(simTime - max(t.bigSince or t.pendSince, t.visSince or 0) + held, P.camDist2(t)) end
         -- rut front latency (fresh carve to screen) of tiles in view near the camera
         if t.freshPend and t.digNow then
-          local F, dt = P.lag.fresh, simTime - t.freshPend
+          local F, dt = P.lag.fresh, simTime - t.freshPend + held
           F.n, F.sum = F.n + 1, F.sum + dt
           if dt > F.max then F.max = dt end
           -- the front latency drives the stamp lead (predictive stamping, onMudReport)
@@ -7953,6 +8170,7 @@ function P.start()
   P.roadEdgeList, P.roadMaskOn, P.roadQuads = nil, nil, nil
   P.session = P.session + 1
   simTime = 0
+  P.liqWin, P.liqTyres = {}, {}
   P.levelName = getCurrentLevelIdentifier and getCurrentLevelIdentifier() or 'unknown'
   P.levelName = tostring(P.levelName or 'unknown'):gsub('[^%w_%-]', '_')
   featherVerts = clamp(floor(cfg.layers.featherVerts), 1, 80)
@@ -8349,6 +8567,7 @@ function P.onUpdate(dtReal, dtSim, dtRaw)
   local dt = dtSim or 0
   if not isFinite(dt) or dt < 0 then dt = 0 end
   simTime = simTime + dt
+  P.simDt = dt
   for _, e in pairs(M.timings) do e.maxAge = e.maxAge + (dtReal or 0) end
   tclear(P.frameVertexCache)
   -- stamp lead (s): fixed stamp.leadTime >= 0, else the measured near rut latency

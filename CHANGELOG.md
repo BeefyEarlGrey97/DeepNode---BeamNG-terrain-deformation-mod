@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+- Ground model from terramechanics books (`ground`, window: Config tab, **Ground model**, eight live
+  switches): grip that builds with wheel slip, rut depth by wheel load, tyre width and tyre pressure,
+  rolling drag from packing the soil, faster digging at high slip, locked wheels that dig and push,
+  soil pushed aside when sliding, snow that packs, spring-back by depth. The 8x8 Percheron stays close to
+  before (mud 24.6 -> 23.8 m, sand 36.8 -> 34.5 m in 7 s); a pickup cuts 0.07 m ruts in mud instead of
+  0.11 m. Numbers and formulas: docs/REFERENCE.md "Ground model".
+
 ## [0.10.0] — 2026-12-23 — GPU ruts, BeamNG 0.41 fixes
 
 ### Added

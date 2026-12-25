@@ -419,6 +419,8 @@ loaded from the user folder (`/shaders/...` is visible to the VFS).
     therefore not change what is drawn, unless the VB lives inside the arena. Not checked.
   - LIVE probe 2026-11-11 (gridmap_v2, D3D12, RTX 5070; `tools/dev/slotTableScan.hlsl`): the
     route is blocked at the texture input.
+    (2026-12-22: only the per-material table is; scene textures are readable, and a Lua-only GPU
+    height map ran: RESEARCH_gpu_height_map_2026-12-22.md.)
     - Correction: the slot does NOT draw on the bindless path. Every cached permutation of our slot
       shader (`dnTex.hlsl`, 11-07) lacks `MFT_Bindless` (stock defaultMat permutations carry it),
       so `materialTextures2D` at t26 is not ours to read. The slot compiles the legacy layout:
@@ -775,6 +777,19 @@ uploads), the >45 ms frames are dig batches plus a reload / floor write in the s
   opacity is multiplied by saturate(1 + (2 s - 1) x strength). A DDS whose mips are flat values makes the layer
   fade with distance per pixel. The game samples one mip sharper than texel size / pixel size (1080p, 60 deg;
   shifts 0 / 0.5 / 1 / 1.5 tried on cliff, 1 fits best).
+
+## Replacing a drawn mesh (2026-12-22, build 332972, gridmap_v2, parked view, 240 frames each)
+Counted from the picture: frames in which ground blocks changed although the surface was the same.
+- `createMesh` never draws in its own frame, sometimes only 1-2 frames later. `setHidden(false)` costs one
+  more frame, `setHidden(true)` and `setPosition` act in the same frame (0.004 ms).
+- Hiding the old mesh after 1 frame flickers (66 of 300 frames at 2 swaps per frame), after 2 or 3 frames
+  it does not (0). Bursts of 3-12 swaps in one frame, every 12 frames: 0. About 4 swaps in every frame
+  flicker with any hold (3, 4, 5 or 8 frames); three in every frame gave 0 in the last runs, 80 and 12
+  in earlier ones. A normal 4-truck drive swaps ~1.6 per frame.
+- Moving the old mesh 3 m down instead of hiding it (only one version visible) is no better: a replay of
+  one drive under both rules had 698 and 739 ground points that jump 5 cm or more up and back.
+- So the flashing ruts were not the swap: the rut shape itself went up and down (bow wave and liquid
+  mud between two axles, CHANGELOG).
 
 ## Ground drawn from a GPU height map (2026-12-23, build 332972, D3D12, gridmap_v2, `tiles.gpu`)
 How `deepnode_gpuTiles` gets heights into a material's vertex shader and textures back onto the ground.

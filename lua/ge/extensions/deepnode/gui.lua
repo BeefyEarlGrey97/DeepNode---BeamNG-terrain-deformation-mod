@@ -57,6 +57,18 @@ local SLIDERS = {
 -- other values the GUI owns and saves
 local EXTRA = { 'clods.enabled', 'render.disableSSS', 'debug.tiles', 'debug.sectors', 'debug.boxes', 'debug.drawRadius',
   'clods.kinds', 'gui.indicator' }
+-- ground model switches (main cfg.ground), live: { path, label, tooltip }
+local GROUND = {
+  { 'ground.grip', 'Grip follows wheel slip', 'Tyres need some slip to grip the soil; light, wide or soft tyres grip better.\nOff: the same grip at any slip.' },
+  { 'ground.sinkScale', 'Load, width and tyre pressure', 'Heavy wheels and narrow tyres cut deeper ruts, soft tyres shallower ones.\nOff: every tyre cuts to its own bottom.' },
+  { 'ground.compact', 'Rolling drag from packing soil', 'A rolling tyre drags on the soil it packs; an old rut is easier.\nOff: rolling tyres push the soil like a blade.' },
+  { 'ground.slipCurve', 'Spinning wheels dig in fast', 'Little digging up to about half slip, then quickly more.' },
+  { 'ground.skid', 'Locked wheels dig and push', 'Braked wheels past about 40 % skid dig in and push soil ahead.' },
+  { 'ground.side', 'Sliding sideways pushes soil', 'A tyre sliding or steering in deep soil pushes the rut wall.' },
+  { 'ground.snow', 'Snow packs', 'Snow ruts level off with weight and hardly deepen on later passes.' },
+  { 'ground.rebound', 'Ruts spring back by soil', 'Shallow ruts spring back more, deep ones less.' },
+}
+for _, g in ipairs(GROUND) do EXTRA[#EXTRA + 1] = g[1] end
 local KIND_COLORS = { { 'mud', 'Mud colour' }, { 'sand', 'Sand colour' }, { 'snow', 'Snow colour' } }
 
 local st = {
@@ -565,6 +577,11 @@ local function tabConfig(m)
   end
   im.SameLine()
   if im.Button('Defaults', im.ImVec2(80, 0)) then st.saveAt = nil; m.resetGuiConfig(); st.t = -1 end
+  im.SeparatorText('Ground model')
+  for _, g in ipairs(GROUND) do
+    if check(g[2], ptr[g[1]]) then setv(cfg, g[1], ptr[g[1]][0]); changed() end
+    if im.IsItemHovered() then im.SetTooltip(g[3]) end
+  end
   im.PushItemWidth(170)
   for _, s in ipairs(SLIDERS) do
     if not s[2] then

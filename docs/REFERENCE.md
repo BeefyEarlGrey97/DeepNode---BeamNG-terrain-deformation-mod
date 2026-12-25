@@ -411,7 +411,7 @@ createMesh plus shadow/reflection time, and engine memory per distinct mesh size
   `ring.frozenOwnMeshMax`.
 * Sectors leave out rutted tiles only; an untouched tile with its own mesh is also in its
   sector (same surface 1.5 cm lower), so look-ahead meshes need no sector rebuild. Urgent
-  sector rebuilds wait `sectors.urgentBatch` (0.25 s) to take in more fresh ruts.
+  sector rebuilds start at once (`sectors.urgentBatch` 0): until then the sector covers the new rut.
 * Ruts settle at write time (`stamp.instantSettle`): no settling re-meshes. A frozen tile
   becoming active again is not re-meshed until a tyre writes into it. A neighbour's mesh
   change only re-meshes a tile after `ring.borderRebuildGap` (5 s).
@@ -532,7 +532,7 @@ Three tabs:
 | `deepnode_main.setMeshBuildsPerSec(n)` | Cap on chunk mesh rebuilds per second |
 | `deepnode_main.setClodsEnabled(true/false)` | Mud on tyres on/off |
 | `deepnode_main.toggleClods()` | Mud on tyres on/off, with an on-screen message, saved to gui.json |
-| `deepnode_main.rutLag(reset)` | Rut lag readout: time from a visible rut change to its mesh (near / far camera), lost writes |
+| `deepnode_main.rutLag(reset)` | Rut lag readout: time from a visible rut change to its mesh on screen, the `pool.hideFrames` frames the old mesh covers it included (near / far camera), lost writes |
 | `deepnode_main.gui.selectTab('Debug')` | Open the window on a tab |
 | `deepnode_main.flushMemory()` | Lua cleanup (see Engine memory) |
 | `deepnode_main.setRutOverlay(true/false)` | Experimental tread prints on/off (GUI checkbox, saved to gui.json) |
@@ -694,7 +694,7 @@ the overlap keeps its ruts, tiles outside it are dropped and their terrain resto
 | `loadRadius` | 50 | Sectors are loaded within this distance of the camera |
 | `vehLoadRadius` | 20 | ... and within this distance of the vehicles and their look-ahead boxes |
 | `cacheMax` | 600 | Sectors kept hidden after leaving the radius |
-| `urgentBatch` | 0.25 | Seconds an urgent sector rebuild waits to take in more fresh ruts |
+| `urgentBatch` | 0 | Seconds an urgent sector rebuild waits to take in more fresh ruts (the old sector covers a new rut meanwhile: 0.25 showed ruts late) |
 | `unloadMargin` | 40 | Extra distance before a sector is unloaded |
 | `buildBudgetMs` | 2 | Time per frame for sector builds |
 | `syncRadius` | 90 | Sectors built at once at level start |
@@ -710,7 +710,7 @@ the overlap keeps its ruts, tiles outside it are dropped and their terrain resto
 | Key | Default | Meaning |
 |---|---|---|
 | `flowBack` | 0.22 | Share of a fresh rut that flows straight back |
-| `liquid` | see below | Liquid mud: pipe-model flow of the rut surface round the tyres (main P.liquidStep) |
+| `liquid` | see below | Liquid mud: pipe-model flow of the rut surface round the tyres (main P.liquidStep). It holds still between the axles of a vehicle and over the stretch carved ahead of a tyre (P.liquidHold), and flows behind the last axle |
 | `liquid.kinds` | `{ "mud": 1.0 }` | Flow factor per ground kind; kinds not listed stay solid |
 | `liquid.margin`, `liquid.maxSize` | 1.0, 12 | One window per vehicle: its tyres' box plus margin (m), at most maxSize m a side; it follows the vehicle cell by cell |
 | `liquid.hz` | 20 | Simulation steps per second |
@@ -725,7 +725,7 @@ the overlap keeps its ruts, tiles outside it are dropped and their terrain resto
 | `bermMax` | 0.25 | Rut code range above the undisturbed surface (m): the highest berm of any kind |
 | `bermCap` | 0.1 | Berm cap above the undisturbed surface (m); per kind `kinds.<kind>.bermCap` (mud 0.2, sand 0.16, snow 0.12) |
 | `bermPeak` | 0.5 | Where a berm is highest across its band (0 at the tyre wall); mud 0.4. Kinds with `rimDepth` 0 start the berm at the tyre wall |
-| `bow`, `bowLen` | 0, 0.5 | Bow wave ahead of a rolling tyre: height = bow x sink depth, over bowLen x R ahead of its front (mud 0.45 / 0.75, sand 0.4, snow 0.25) |
+| `bow`, `bowLen` | 0, 0.5 | Bow wave ahead of a rolling tyre: height = bow x sink depth, over bowLen x R ahead of its front, on ground no tyre has touched yet (mud 0.45 / 0.75, sand 0.4, snow 0.25) |
 | `kinds.<kind>.bermWidthFactor` | - | Berm band width per kind (mud 1.0), else `bermWidthFactor` |
 | `layerGap` | 1.5 | (clods) s between two tyre-layer updates of one tyre material (a reload costs ~8 ms with 4 trucks sharing it) |
 | `layerRelief` | 0.8 | (clods) Tyre layer: strength of the dirt normal map over the tyre relief |
@@ -1092,13 +1092,47 @@ Grounded in the terramechanics papers studied on 2026-12-02 (notes in
   from elastic recovery, a rebound of R (1 - cos(asin 0.2)) = 0.02 R (1.2 cm on R 0.6), 6 % of
   a 0.2 m Bekker rut.
 
+## Ground model (`ground`, 2026-12-25)
+
+From Wong *Terramechanics* (2nd ed.), Muro & O'Brien *Terramechanics*, and Altair's soft-soil tyre.
+Eight live switches (window, Config tab, **Ground model**); all off = the v0.10.0 behaviour. Everything
+is relative to a reference wheel (`refLoad` 18 kN, `refWidth` 0.39 m, `refDiameter` 1.2 m: 8x8
+Percheron), so tuned depths and grip stay for it. Soil values: `stamp.kinds.<kind>.c`, `phi`, `gamma`,
+`soilN`, `sinkRef`, `shearK`, `rebound`, `pw`, `passE`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `grip` | true | Tread friction x soil thrust / the reference's at `gripRefSlip`: (c/p + tan phi)(1 - K/(i l)(1 - e^(-i l/K))) (Wong 11.38), i = largest of spin, skid and sideways slip (>= `gripMinSlip`), l = contact length from sinkage or tyre pressure. Clamped `gripMin`..`gripMax` (0.5..1.3), times the mud-coat factor; 1 when standing |
+| `sinkScale` | true | Rut depth x (q/q0)^(2/(2n+1)), q = load / (width sqrt(D)), or the flattened tyre's (pg/k)^(1/n) when less (Wong 11.32; pg = air pressure + `carcass`). `sinkMin`..`sinkMax` 0.4..1.6, depth before slip <= `sinkCap` x `sinkRef` |
+| `compact` | true | Rolling wheels drag with the compaction resistance of soil not packed yet, load x 3 sqrt(z/D) / ((n+1)(3-n)) x `compactGain` (0.7), instead of bulldozing (Wong p. 397). Bellies and locked wheels still plow |
+| `slipCurve` | true | Slip sinkage ~ (i/(1-i))^1.074 (Muro 2.48), equal to the old curve at 20 % slip, <= `slipMax`, built up over `slipTime` s; spin digging goes on from it |
+| `skid` | true | Skid past `skidStart` (0.4) digs like slip; bulldozing fades in from 0.5 to 0.9 |
+| `side` | true | Hegedus wedge on the tyre side x its length in the soil x sine of the slip angle, against the sideways velocity; x `sideGain` |
+| `snow` | true | Snow sinkage ~ 1 - e^(-p/`pw`) (Wong 4.59), later passes N^`passE` (packed snow, Wong table 8.8) |
+| `rebound` | true | Ruts spring back `rebound` / depth m, at most 30 % (Wong 4.24), instead of the flat `relaxKeep` |
+
+The vehicle report carries each tyre's air pressure and how far it is squashed (lowest tread node):
+without the squash an aired-down tyre counted as deeper and got more drag.
+
+Measured, gridmap_v2 pits, 7 s full throttle, off -> on (mean of 2 runs, Percheron; others 1 run):
+
+| | mud: distance, rut | sand: distance, rut |
+|---|---|---|
+| Percheron 97 psi | 24.6 -> 23.8 m, 0.19 -> 0.17 m | 36.8 -> 34.5 m, 0.15 -> 0.14 m |
+| Percheron 15 psi | 21.1 -> 21.9 m, 0.24 -> 0.19 m | 33.4 -> 31.7 m, 0.18 -> 0.13 m |
+| Percheron 8 psi | 18.8 -> 20.4 m, 0.25 -> 0.17 m | 30.5 -> 30.8 m, 0.18 -> 0.11 m |
+| pickup, 6 s (before the squash fix) | 19.7 -> 23.4 m, 0.11 -> 0.07 m | 49.3 -> 48.6 m, 0.15 -> 0.09 m |
+
+Full braking from 7 m/s in sand: 6.0 -> 5.5 m, rut 0.12 -> 0.16 m. GE time per wheel report unchanged
+(0.51 -> 0.49 ms). Open points: OPEN_ISSUES 0c.
+
 ## Bearing sinkage (`stamp.bearing`, 2026-11-08)
 
 Rut depth of a rolling tyre comes from the Bekker rigid-wheel sinkage, not from where the tyre
 bottom is: z = (3 W / ((3 - n)(kc + b kphi) sqrt(D)))^(2 / (2n + 1)) with W the wheel's load
 (vehicle report `downForce`), b tyre width, D diameter, n `kinds.<kind>.soilN`, kc / kphi
 `kinds.<kind>.kc` / `kphi` (game-soft values: mud 800 / 90000, sand 20000 / 1600000 since 2026-11-09; Percheron
-wheel 18 kN, 0.39 m, R 0.6: ~0.2 m in mud, ~0.1 m in sand), times (1 + slip sinkage). Heavier
+wheel 18 kN, 0.39 m, R 0.6: 0.55 m in mud, 0.13 m in sand; off in the shipped config), times (1 + slip sinkage). Heavier
 vehicles and narrower or smaller tyres dig deeper; spinning and drive torque still dig on top
 (`spinDig*`, `torqueDig*`). Off (`bearing = false`) the stamp carves to the tyre bottom, which in
 heavy mode compounded with the soft layer (floor follows rut, tyre sinks again).

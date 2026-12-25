@@ -42,6 +42,17 @@ run 2: Lua only 30.6 -> 34.3 fps (Lua 18.7 -> 11.5 ms, onMudReport 3.66 -> 1.47,
 0.43 ms/call); with Exotic's C 36.7-36.8 fps, rut lag 0.09 s. LuaGC 0.3 -> 0.64 ms (bigger tables).
 Left on ffi in Lua: sink / terrain-scan arrays, decals/roadCopy grids, builder flat copies.
 
+## 0c. Ground model (`ground.*`, 2026-12-25)
+Built from Wong / Muro / Altair, see REFERENCE "Ground model". Still open:
+- Airing down helps against the old model but a truck on hard tyres is still faster at full throttle
+  (mud, 7 s: 97 psi 23.8 m, 15 psi 21.9, 8 psi 20.4). Wong expects the opposite (pull at 20 % slip
+  11.5 -> 23.2 % of weight from 379 to 172 kPa). The game's own soft-tyre losses are the suspect,
+  not measured.
+- Snow rules only ran on the sand pit with snow values, not on a snow map. The snow ground model's
+  friction (0.65 / 0.4) is high against the 0.21-0.28 of Gu et al. 2025; not changed.
+- No fps bench with several trucks; the vehicle-side cost (tread node reads, friction writes) is not
+  measured. Exotic edition does not have it.
+
 ## 0b. Blocky steep berm walls (fixed 2026-11-24, stamp.bermSmooth)
 Berm crests sat flat at the berm cap (+0.181 m) with single-cell notches every ~4 m and 2-6 cm steps
 beside them; the steep walls drew as terraced facets. Not caused by the Lua-table change (same on the
